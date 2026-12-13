@@ -178,6 +178,13 @@ class PubgClient:
         d = self.get_json(f"/shards/{shard}/players", {"filter[playerNames]": ",".join(names)})
         return [] if d is None else d["data"]
 
+    def get_players_by_ids(self, account_ids: list[str], shard: str = "steam") -> list[dict]:
+        """Comme get_players, par identifiant de compte (stable, contrairement au pseudo)."""
+        if len(account_ids) > MAX_PLAYERS_PER_CALL:
+            raise ValueError(f"au plus {MAX_PLAYERS_PER_CALL} identifiants par appel")
+        d = self.get_json(f"/shards/{shard}/players", {"filter[playerIds]": ",".join(account_ids)})
+        return [] if d is None else d["data"]
+
     def get_tournaments(self) -> list[dict]:
         d = self.get_json("/tournaments")
         return [] if d is None else d["data"]

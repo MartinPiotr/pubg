@@ -137,26 +137,29 @@ Chaque jour, le collecteur trouve de nouveaux identifiants, extrait les zones de
 On ne conserve que les zones et les métadonnées, jamais la télémétrie brute (environ 26 Mo par partie). Une partie pèse ainsi moins de 1 Ko en base. La base de référence est SQLite, et le site lit des fichiers JSON statiques qu'on en exporte.
 
 ```sql
-CREATE TABLE matches (
+CREATE TABLE IF NOT EXISTS matches (
   match_id      TEXT PRIMARY KEY,   -- UUID PUBG
-  shard         TEXT NOT NULL,      -- steam, tournament...
-  map_name      TEXT NOT NULL,      -- Tiger_Main, Baltic_Main...
-  game_mode     TEXT NOT NULL,      -- esports-squad | esports-squad-fpp
+  shard         TEXT NOT NULL,      -- steam | tournament
+  source        TEXT NOT NULL,      -- manual | player:<account_id> | tournament:<id>
+  status        TEXT NOT NULL,      -- pending | ok | rejected | error
+  discovered_at TEXT NOT NULL,
+  -- Rempli par collect :
+  map_name      TEXT,               -- Tiger_Main, Baltic_Main...
+  game_mode     TEXT,               -- esports-squad | esports-squad-fpp
   perspective   TEXT,               -- TPP | FPP
   competition   TEXT,               -- scrim | tournoi
   match_type    TEXT,               -- custom, official...
-  is_custom     INTEGER NOT NULL,
-  created_at    TEXT NOT NULL,      -- ISO 8601
+  is_custom     INTEGER,
+  created_at    TEXT,               -- ISO 8601
   duration_s    INTEGER,
   num_teams     INTEGER,
   zone_profile  TEXT,               -- rayon de la phase 1 en m, ex. r1921 (réglages depuis juin 2026)
-  source        TEXT NOT NULL,      -- tournament | player:<nom> | manual
-  status        TEXT NOT NULL,      -- pending | ok | rejected | error
   error         TEXT,
-  ingested_at   TEXT NOT NULL
+  ingested_at   TEXT
 );
+CREATE INDEX IF NOT EXISTS matches_status ON matches(status);
 
-CREATE TABLE zone_phases (
+CREATE TABLE IF NOT EXISTS zone_phases (
   match_id      TEXT REFERENCES matches(match_id),
   phase         INTEGER NOT NULL,   -- 1 = première zone blanche
   x_cm          REAL NOT NULL,
@@ -167,12 +170,21 @@ CREATE TABLE zone_phases (
   PRIMARY KEY (match_id, phase)
 );
 
-CREATE TABLE tracked_players (
-  name          TEXT,
-  shard         TEXT,
-  account_id    TEXT,
-  last_checked  TEXT,
-  PRIMARY KEY (name, shard)
+-- Joueurs de scrims, pour la boule de neige. Clé = identifiant de compte (le pseudo peut changer).
+CREATE TABLE IF NOT EXISTS tracked_players (
+  account_id    TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  shard         TEXT NOT NULL,
+  scrim_count   INTEGER NOT NULL DEFAULT 0,  -- scrims collectés où il apparaît
+  last_seen     TEXT,                        -- date du dernier de ces scrims
+  last_checked  TEXT                         -- dernier appel /players pour lui
+);
+
+CREATE TABLE IF NOT EXISTS tournaments (
+  tournament_id TEXT PRIMARY KEY,
+  created_at    TEXT NOT NULL,
+  num_matches   INTEGER,
+  last_checked  TEXT
 );
 ```
 
