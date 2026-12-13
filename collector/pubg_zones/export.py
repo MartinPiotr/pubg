@@ -17,6 +17,7 @@ import numpy as np
 from . import predict
 from .db import now_iso
 from .maps import MAPS, image_url
+from .masks import water_mask
 
 CURRENT_PROFILES = ("r1921",)  # réglages de zone depuis le 10 juin 2026
 MIN_TEAMS = 12
@@ -63,12 +64,13 @@ def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> di
             log(f"{map_name} : {len(ms)} parties, pas exportée (minimum {MIN_MATCHES})")
             continue
         info = MAPS[map_name]
-        scores = predict.evaluate(to_predict(ms), info["size_cm"])
+        scores = predict.evaluate(to_predict(ms), info["size_cm"], mask=water_mask(map_name))
         doc = {
             "map": map_name, "name": info["name"], "size_cm": info["size_cm"],
             "profiles": list(CURRENT_PROFILES), "generated_at": now_iso(), "count": len(ms),
-            "method": {"model": "décalages normalisés des k voisins, transférés au cercle connu", "k": predict.K, "grid": predict.GRID,
-                       "h_min": predict.H_MIN, "test_fraction": predict.TEST_FRACTION},
+            "method": {"rules": {"center_spread": predict.CENTER_SPREAD, "water_mask": f"masks/{map_name}.png"},
+                       "neighbors": {"k": predict.K}, "grid": predict.GRID, "h_min": predict.H_MIN,
+                       "test_fraction": predict.TEST_FRACTION},
             "scores": scores,
             "fields": ["x", "y", "r", "t", "alive"],
             "matches": ms,
@@ -88,14 +90,15 @@ def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> di
     return index
 
 
-def score_table(scores: list[dict], targets=(9,)) -> list[str]:
-    """Lignes lisibles : prévision contre hasard, pour la phase suivante et la zone finale."""
-    lines = [f"{'connues':>7} {'cible':>5} {'n':>4} | {'gain':>5} | {'distance (m)':>15} | {'dans la région 50 %':>19} | {'surface 50 % (km²)':>19}",
-             f"{'':>7} {'':>5} {'':>4} | {'':>5} | {'prévu':>7} {'hasard':>7} | {'prévu':>9} {'hasard':>9} | {'prévu':>9} {'hasard':>9}"]
+def score_table(scores: list[dict], pairs=((1, 2), (1, 9), (3, 9), (5, 9), (6, 9), (7, 9), (8, 9))) -> list[str]:
+    """Lignes lisibles : gain des règles sur le hasard, puis des tendances sur les règles."""
+    lines = [f"{'connues':>7} {'cible':>5} {'n':>4} | {'règles/hasard':>13} {'tendances/règles':>16} | "
+             f"{'dans la région 50 % (règles)':>28} | {'surface 50 % : règles / hasard':>30}"]
     for s in scores:
-        if s["target"] not in targets and s["target"] != s["known"] + 1:
+        if (s["known"], s["target"]) not in pairs:
             continue
-        mo, nu = s["model"], s["null"]
-        lines.append(f"{s['known']:>7} {s['target']:>5} {s['n_test']:>4} | x{s['gain']:<4.2f} | {mo['dist_m']:>7} {nu['dist_m']:>7} | "
-                     f"{mo['hit50']:>9.0%} {nu['hit50']:>9.0%} | {mo['area50_km2']:>9.2f} {nu['area50_km2']:>9.2f}")
+        ru, na = s["rules"], s["naive"]
+        lines.append(f"{s['known']:>7} {s['target']:>5} {s['n_test']:>4} | {'x%.2f' % s['gain_rules']:>13} "
+                     f"{'x%.2f' % s['gain_neighbors']:>16} | {ru['hit50']:>28.0%} | "
+                     f"{ru['area50_km2'] * 1e6:>13,.0f} m² / {na['area50_km2'] * 1e6:>9,.0f} m²")
     return lines

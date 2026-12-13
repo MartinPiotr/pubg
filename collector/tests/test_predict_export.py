@@ -7,17 +7,18 @@ from pubg_zones import predict as P
 from pubg_zones.db import connect
 from pubg_zones.export import export, load
 
-RADII = [0.2354, 0.1294, 0.0777, 0.0466, 0.0303, 0.0197, 0.0127, 0.0083, 0.0050]  # profil r1921, carte de 8,16 km
+RADII = [0.23537, 0.12945, 0.07767, 0.0466, 0.03029, 0.01969, 0.0128, 0.00832, 0.00001]  # profil r1921 (la zone 9 se referme en un point)
 
 
 def synthetic(n, rng, east: bool) -> list[P.Match]:
-    """Parties fabriquées : chaque zone part vers l'est (east) ou au hasard dans la précédente."""
+    """Parties fabriquées selon les règles du jeu (phase 8 resserrée, phase 9 immobile) ;
+    en plus, chaque zone part vers l'est (east) ou au hasard dans la place disponible."""
     out = []
     for i in range(n):
         c = rng.uniform(0.35, 0.65, 2)
         ph = [[*c, RADII[0]]]
         for j in range(1, len(RADII)):
-            room = RADII[j - 1] - RADII[j]
+            room = (RADII[j - 1] - RADII[j]) * P.CENTER_SPREAD.get(j + 1, 1.0)
             if east:
                 d = np.array([0.8, rng.normal(0, 0.1)])
             else:
@@ -42,18 +43,32 @@ def test_transfert_des_decalages():
     assert P.transfer([voisin], partie, 1, 2) == pytest.approx(np.array([[0.4, 0.3]]))
 
 
-def test_le_modele_detecte_un_vrai_biais():
+def test_les_tendances_detectent_un_vrai_biais():
     rng = np.random.default_rng(1)
     scores = {(s["known"], s["target"]): s for s in P.evaluate(synthetic(300, rng, east=True), 816_000)}
-    assert scores[(1, 2)]["gain"] > 3
-    assert scores[(1, 9)]["gain"] > 3
+    assert scores[(1, 2)]["gain_neighbors"] > 3
+    assert scores[(1, 7)]["gain_neighbors"] > 3
 
 
-def test_sans_biais_le_modele_ne_fait_pas_mieux_que_le_hasard():
+def test_sans_biais_seules_les_regles_apportent_quelque_chose():
     rng = np.random.default_rng(2)
     scores = {(s["known"], s["target"]): s for s in P.evaluate(synthetic(300, rng, east=False), 816_000)}
-    assert 0.7 < scores[(1, 2)]["gain"] < 1.3
-    assert 0.7 < scores[(1, 9)]["gain"] < 1.3
+    assert 0.7 < scores[(1, 2)]["gain_neighbors"] < 1.3
+    assert 0.8 < scores[(1, 2)]["gain_rules"] < 1.2  # sans masque, phase 2 : règles = hasard
+    assert scores[(8, 9)]["gain_rules"] > 2  # la phase 9 ne bouge pas
+    assert scores[(8, 9)]["rules"]["hit50"] == 1
+
+
+def test_regles_phase_9_immobile_et_eau_evitee():
+    rng = np.random.default_rng(4)
+    ph = np.array([[0.5, 0.5, RADII[j]] for j in range(9)])
+    assert np.allclose(P.rules_points(ph, 8, 9, rng), [0.5, 0.5])
+    pts8 = P.rules_points(ph, 7, 8, rng)
+    assert np.hypot(*(pts8 - 0.5).T).max() <= (RADII[6] - RADII[7]) * 0.45 + 1e-9
+    water = np.zeros((100, 100), bool)
+    water[:, 50:] = True  # moitié est de la carte en eau
+    pts = P.rules_points(ph, 1, 2, rng, mask=water)
+    assert (pts[:, 0] < 0.5).all()
 
 
 @pytest.fixture
@@ -94,6 +109,20 @@ def test_export_ecrit_les_fichiers_et_reste_compact(db, tmp_path):
     assert [m["map"] for m in index["maps"]] == ["Tiger_Main"]
     doc = json.loads((tmp_path / "Tiger_Main.json").read_text())
     assert doc["count"] == 40 and doc["name"] == "Taego"
-    assert doc["scores"] and {"gain", "model", "null"} <= set(doc["scores"][0])
+    assert doc["scores"] and {"gain_rules", "gain_neighbors", "naive", "rules", "neighbors"} <= set(doc["scores"][0])
     assert (tmp_path / "Tiger_Main.json").stat().st_size / 40 < 1024 + 200  # < 1 Ko par partie, hors en-tête
     assert json.loads((tmp_path / "maps.json").read_text())["maps"][0]["count"] == 40
+
+
+def test_masque_eau():
+    from pubg_zones.masks import erode, in_water, water_from_image, water_mask
+    img = np.zeros((4, 4, 3), np.uint8)
+    img[:, :2] = (20, 90, 110)  # bleu-vert : eau
+    img[:, 2:] = (110, 100, 70)  # brun : terre
+    w = water_from_image(img)
+    assert w[:, :2].all() and not w[:, 2:].any()
+    assert erode(np.ones((5, 5), bool), 1).all()  # le bord de carte compte comme de l'eau
+    assert not erode(np.eye(5, dtype=bool), 1).any()
+    assert list(in_water(w, np.array([[0.1, 0.5], [0.9, 0.5], [1.2, 0.5]]))) == [True, False, True]
+    erangel = water_mask("Baltic_Main")
+    assert erangel is not None and 0.4 < erangel.mean() < 0.55

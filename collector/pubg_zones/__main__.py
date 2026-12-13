@@ -13,6 +13,7 @@ from .db import connect
 from .discover import DEFAULT_MAX_PLAYERS, DEFAULT_SINCE, discover
 from .export import export, load, score_table, to_predict
 from .maps import MAPS
+from .masks import water_mask
 from .predict import evaluate
 
 REPO = Path(__file__).resolve().parents[2]
@@ -67,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
             if len(ms) < 30:
                 continue
             print(f"\n{MAPS[map_name]['name']} ({len(ms)} parties ; test sur les 20 % les plus récentes)")
-            print("\n".join(score_table(evaluate(to_predict(ms), MAPS[map_name]["size_cm"]))))
+            print("\n".join(score_table(evaluate(to_predict(ms), MAPS[map_name]["size_cm"], mask=water_mask(map_name)))))
         return 0
     key = load_api_key()
     if args.cmd == "discover" and not key:

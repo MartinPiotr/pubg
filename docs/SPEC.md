@@ -4,7 +4,7 @@
 
 ## Objectif du projet
 
-Le site prévoit où ira la zone (le cercle blanc) à partir de l'endroit où tombent les premières zones. On clique où tombe la phase 1, et le site montre où sont allées les zones suivantes, jusqu'à la zone finale, dans les parties passées qui ont commencé au même endroit. La prévision s'affine à chaque phase connue. C'est une probabilité, jamais une certitude : le site affiche toujours à quel point elle fait mieux que le hasard.
+Le site prévoit où ira la zone (le cercle blanc) à partir de l'endroit où tombent les premières zones. On clique où tombe la phase 1, et le site montre où les zones suivantes peuvent aller, jusqu'à la zone finale : d'abord d'après les règles du jeu mesurées (voir « Règles de placement de la zone »), puis d'après les parties passées qui ont commencé au même endroit. La prévision s'affine à chaque phase connue. C'est une probabilité, jamais une certitude : le site affiche toujours à quel point elle fait mieux que le hasard.
 
 Ce document sert de cahier des charges pour Claude Code. Il contient tout ce qu'il faut savoir sur les données (vérifié le 13 décembre 2026 sur une vraie partie), l'architecture visée et un plan de développement par étapes.
 
@@ -126,6 +126,33 @@ Le collecteur ne se fie pas à la date. Il calcule le profil de chaque partie à
 
 Toutes ces refontes sont antérieures au 10 juin 2026. En pratique, la seule coupure qui compte aujourd'hui est donc le profil de zone : les tournois depuis le 10 juin 2026 et les scrims. Il faudra surveiller les prochaines notes de patch : une nouvelle refonte ou un nouveau profil crée une nouvelle coupure.
 
+## Règles de placement de la zone
+
+La zone suit des règles fixes, mesurées le 13 décembre 2026 sur les 2 020 parties comparables (depuis le 10 juin 2026) et recoupées avec les sources officielles.
+
+| Règle | Mesure | Source officielle |
+| --- | --- | --- |
+| Le centre d'une zone n'est jamais dans l'eau | 0 à 0,2 % des centres sur l'eau, contre 3 à 15 % au hasard en phase 2 | Aucune. La priorité à la terre (« Land Ratio », phases 4 et 8) a été supprimée en juin 2026 ([PNC 2026](https://pubgesports.com/en/news/10175), [Update 42.1](https://pubg.com/news/10179)) : depuis, le cercle contient autant d'eau qu'au hasard, mais son centre reste sur terre |
+| Phases 2 à 7 : centre tiré à peu près uniformément dans la place disponible | Décalage normalisé moyen 0,61 à 0,65 (uniforme : 0,67) | Aucune description publiée |
+| Phase 8 : centre décalé d'au plus 45 % de la place disponible | Maximum 0,44 dans toutes les parties | Recentrage des dernières zones conservé mais affaibli ([Dev Letter, 16 juin 2026](https://pubg.com/news/10280)) |
+| Phase 9 : même centre que la phase 8, la zone se referme en un point | 100 % des parties | Idem |
+| Rayons fixes : 1 921, 1 056, 634, 380, 247, 161, 104 et 68 m, puis 0 | Identiques dans toutes les parties | Zones réduites pour la PNC 2026 et en Ranked/Esports, sans chiffres publiés |
+
+Avant juin 2026, le [règlement esport SUPER v6.0.0](https://wstatic-prod.pubgesports.com/web/live/static/download/UPDATED-SUPERv6.0.0.pdf) (février 2026) donnait les réglages par phase, dont le Land Ratio. Aucune version plus récente n'est publiée. Le masque d'eau de chaque carte est tiré de son image dans pubg/api-assets (`collector/pubg_zones/masks/`).
+
+**Ce que ça change pour la prévision.** On mesure trois niveaux, chacun contre le précédent : le hasard naïf, les règles du jeu, puis les tendances des parties qui ont commencé au même endroit. Résultats sur les 4 cartes de compétition (prévision de la zone finale, 20 % des parties les plus récentes en test) :
+
+| Phases connues | Règles / hasard | Tendances / règles | Zone finale dans la région 50 % des règles |
+| --- | --- | --- | --- |
+| 1 | ×1,02 à ×1,14 | ×0,89 à ×0,96 | 46 à 63 % |
+| 3 | ×1,01 à ×1,11 | ×0,95 à ×1,10 | 54 à 67 % |
+| 5 | ×1,13 à ×1,17 | ×0,96 à ×1,06 | 55 à 71 % |
+| 6 | ×1,43 à ×1,50 | ×1,00 | 76 à 80 % |
+| 7 | ×2,3 | ×1,00 | 100 % |
+| 8 | ×2,3 (zone finale connue exactement) | – | 100 % |
+
+Les gains des phases 7 et 8 sont limités par la finesse de la grille de calcul (32 m). Pour l'instant, la position de départ n'apporte rien de mesurable au-delà des règles. Le site affiche donc la prévision des règles du jeu, et les tendances seulement quand leur score montre qu'elles font mieux. Le score est recalculé à chaque export, à mesure que les données s'accumulent.
+
 ## Architecture
 
 
@@ -198,7 +225,7 @@ Le cœur de la première version est la prévision : on clique où tombe la phas
 
 1. **Filtres** : carte, type de partie (scrim ou tournoi), perspective (TPP ou FPP), période. Le nombre de parties retenues est toujours affiché.
 2. **Carte des premières zones** : l'image de la carte avec un point par centre de phase 1, ou une carte de densité quand il y a beaucoup de points.
-3. **Prévision** : on clique le centre de la phase 1. Le site prend les k parties dont la phase 1 est la plus proche (k = 50 par défaut) et affiche, pour chaque phase suivante jusqu'à la zone finale, une carte de probabilité de son centre. Un curseur choisit la phase affichée (2 à 9), avec les cercles des parties retenues en transparence.
+3. **Prévision** : on clique le centre de la phase 1. Le site affiche, pour chaque phase suivante jusqu'à la zone finale, une carte de probabilité de son centre, calculée d'après les règles du jeu. Il y ajoute les tendances des k parties dont le début est le plus proche (k = 150) quand leur score montre qu'elles font mieux. Un curseur choisit la phase affichée (2 à 9), avec les cercles des parties retenues en transparence.
 4. **Affinage** : on peut ensuite cliquer le centre de la phase 2, puis de la 3, et ainsi de suite. Le site ne garde que les parties dont le début est proche de toutes les phases connues, et la prévision se resserre.
 5. **Fiabilité** : le nombre de parties utilisées est toujours affiché, avec un message « prévision peu fiable » sous 30 parties. Le score de qualité de la carte est affiché à côté (voir « Mesure de la qualité des prévisions »).
 6. **Détail d'une partie** : un clic sur une partie affiche ses cercles imbriqués, le tableau de ses phases et un lien vers la partie.
@@ -235,7 +262,7 @@ Ici c est le centre et r le rayon. Ce vecteur tombe toujours dans le disque unit
 
 - **Distance** : l'écart, en mètres, entre le centre réel de la zone finale et le centre le plus probable prévu.
 - **Taux de réussite** : la part des parties dont la zone finale réelle tombe dans la région « 50 % les plus probables » de la prévision. Une prévision bien calibrée y met environ 50 % des parties, et cette région doit être nettement plus petite que celle d'une prévision au hasard.
-- **Gain sur le hasard** : les mêmes mesures pour le modèle nul (point 3). C'est le chiffre clé.
+- **Gain** : les mêmes mesures pour le niveau précédent. Trois niveaux sont comparés : le hasard naïf, les règles du jeu, puis les tendances (voir « Règles de placement de la zone »). C'est le chiffre clé.
 
 Les scores se calculent à l'export et sont écrits dans le JSON de chaque carte. Le site les affiche, par exemple : « avec la phase 1 connue, la zone finale tombe dans la région prévue 52 % du temps, pour une région 3 fois plus petite qu'au hasard ».
 
@@ -274,7 +301,7 @@ Le risque principal est de perdre des données : chaque jour sans collecte effac
 - **Unités** : centimètres, y vers le bas, taille différente selon la carte. Ne jamais supposer 8 km partout.
 - **Télémétrie lourde** (environ 26 Mo) : la lire, en extraire les zones, puis la jeter.
 - **Clé API** : seulement dans `.env` et dans les secrets GitHub Actions, jamais dans le code du site.
-- **Droits** : vérifier les conditions de l'API PUBG et la licence des images de [pubg/api-assets](https://github.com/pubg/api-assets) avant de mettre le site en ligne. Ajouter la mention « non affilié à PUBG / KRAFTON ».
+- **Droits** : vérifier les conditions de l'API PUBG et la licence des images de [pubg/api-assets](https://github.com/pubg/api-assets) avant de mettre le site en ligne. Les masques d'eau sont dérivés de ces images. Ajouter la mention « non affilié à PUBG / KRAFTON ».
 - **Twire** : ne pas utiliser ses endpoints internes (GraphQL AppSync, fichiers S3). Ils ne sont pas publics et peuvent changer à tout moment.
 
 ## Prompt de démarrage pour Claude Code
