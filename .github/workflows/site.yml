@@ -1,0 +1,84 @@
+# Site public (GitHub Pages) : export des données depuis la base privée, construction, publication.
+# Se lance après chaque collecte quotidienne réussie, à chaque modification du site ou du collecteur, ou à la main.
+name: Site
+
+on:
+  workflow_run:
+    workflows: ["Collecte quotidienne"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ["web/**", "collector/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    # Après toute collecte non annulée : même en cas d'alerte sur les règles, la base enregistrée reste valide.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PUBG_DB: ${{ github.workspace }}/data/pubg.sqlite
+      GIT_SSH_COMMAND: ssh -i ${{ github.workspace }}/.data_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Récupérer la base (dépôt privé pubg-data)
+        env:
+          DATA_DEPLOY_KEY: ${{ secrets.DATA_DEPLOY_KEY }}
+        run: |
+          printf '%s\n' "$DATA_DEPLOY_KEY" > .data_key && chmod 600 .data_key
+          git clone -q --depth 1 git@github.com:MartinPiotr/pubg-data.git /tmp/pubg-data
+          mkdir -p data && cp /tmp/pubg-data/pubg.sqlite "$PUBG_DB"
+          rm -f .data_key
+
+      - name: Exporter les données du site
+        run: |
+          uv sync --project collector
+          uv run --project collector python -m pubg_zones export
+
+      - name: Construire le site
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Vérifier qu'aucune donnée privée n'est publiée
+        run: |
+          if find web/dist -name '*.sqlite' -o -name '*.db' -o -name '.env*' -o -name '.data_key' | grep -q .; then
+            echo "::error::Fichier privé dans le site" && exit 1
+          fi
+          if grep -rlE '"(accountId|playerId|account_id)"|account\.[0-9a-f]{32}' web/dist; then
+            echo "::error::Identifiant de joueur dans le site" && exit 1
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

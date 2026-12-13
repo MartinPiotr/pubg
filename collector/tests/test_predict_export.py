@@ -105,7 +105,7 @@ def test_load_ne_garde_que_les_parties_comparables(db):
 
 
 def test_export_ecrit_les_fichiers_et_reste_compact(db, tmp_path):
-    index = export(db, tmp_path, log=lambda *a: None)
+    index = export(db, tmp_path, log=lambda *a: None, assets=False)
     assert [m["map"] for m in index["maps"]] == ["Tiger_Main"]
     doc = json.loads((tmp_path / "Tiger_Main.json").read_text())
     assert doc["count"] == 40 and doc["name"] == "Taego"

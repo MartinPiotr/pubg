@@ -19,7 +19,7 @@ from .predict import check_rules, evaluate
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DB = REPO / "data" / "pubg.sqlite"
 DEFAULT_MANUAL = REPO / "collector" / "seeds" / "manual_matches.csv"
-DEFAULT_OUT = REPO / "data"
+DEFAULT_OUT = REPO / "web" / "public" / "data"
 
 
 def stats(conn) -> None:

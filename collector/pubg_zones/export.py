@@ -1,12 +1,17 @@
 """Étape 6 : export JSON pour le site, avec les scores de qualité des prévisions.
 
-data/<mapName>.json : les parties comparables de la carte, coordonnées 0-1, et les scores ;
-data/maps.json      : les cartes exportées (nom, taille, image, nombre de parties).
+Écrit dans le dossier du site (par défaut web/public/data) :
+<mapName>.json    : les parties comparables de la carte, coordonnées 0-1, scores et contrôle des règles ;
+maps.json         : les cartes exportées (nom, taille, image, nombre de parties) ;
+maps/<map>.png    : l'image de la carte (pubg/api-assets, basse résolution, avec les noms de lieux) ;
+masks/<map>.png   : le masque d'eau (blanc = eau), pour la prévision côté navigateur.
+Aucun pseudo ni identifiant de joueur n'est exporté.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
@@ -17,7 +22,9 @@ import numpy as np
 from . import predict
 from .db import now_iso
 from .maps import MAPS, image_url
-from .masks import water_mask
+from .masks import MASK_DIR, water_mask
+
+import httpx
 
 CURRENT_PROFILES = ("r1921",)  # réglages de zone depuis le 10 juin 2026
 MIN_TEAMS = 12
@@ -56,7 +63,21 @@ def to_predict(ms: list[dict]) -> list[predict.Match]:
     return [predict.Match(m["date"], np.array([p[:3] for p in m["phases"]], dtype=float)) for m in ms]
 
 
-def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> dict:
+def _copy_assets(map_name: str, out_dir: Path) -> None:
+    """Image de la carte (téléchargée une fois) et masque d'eau, à côté des JSON."""
+    img = out_dir / "maps" / f"{map_name}.png"
+    if not img.exists():
+        img.parent.mkdir(parents=True, exist_ok=True)
+        r = httpx.get(image_url(map_name), timeout=120)
+        r.raise_for_status()
+        img.write_bytes(r.content)
+    mask = MASK_DIR / f"{map_name}.png"
+    if mask.exists():
+        (out_dir / "masks").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(mask, out_dir / "masks" / f"{map_name}.png")
+
+
+def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print, assets: bool = True) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     maps_index = []
     for map_name, ms in sorted(load(conn).items()):
@@ -77,12 +98,14 @@ def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> di
             "fields": ["x", "y", "r", "t", "alive"],
             "matches": ms,
         }
+        if assets:
+            _copy_assets(map_name, out_dir)
         path = out_dir / f"{map_name}.json"
         path.write_text(json.dumps(doc, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
         maps_index.append({
             "map": map_name, "name": info["name"], "size_cm": info["size_cm"], "count": len(ms),
             "scrims": sum(m["type"] == "s" for m in ms), "tournois": sum(m["type"] == "t" for m in ms),
-            "latest": ms[-1]["date"], "image": image_url(map_name), "image_hd": image_url(map_name, high_res=True),
+            "latest": ms[-1]["date"], "image": f"maps/{map_name}.png", "mask": f"masks/{map_name}.png",
             "file": path.name, "bytes": path.stat().st_size,
         })
         log(f"{map_name} : {len(ms)} parties, {path.stat().st_size / 1024:.0f} Ko "
