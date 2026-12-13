@@ -1,0 +1,13 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+}
+body {
+  margin: 0 auto;
+  max-width: 60rem;
+  padding: 2rem;
+}
+.note {
+  opacity: 0.6;
+  font-size: 0.875rem;
+}

@@ -1,0 +1,1 @@
+"""Collecteur des zones PUBG."""
