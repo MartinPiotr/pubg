@@ -26,7 +26,7 @@ def synthetic(n, rng, east: bool) -> list[P.Match]:
                 d = np.array([np.cos(a) * r, np.sin(a) * r])
             c = c + d * room
             ph.append([*c, RADII[j]])
-        out.append(P.Match(f"2026-07-{i:04d}", np.array(ph)))
+        out.append(P.Match(f"2026-07-{1 + i // 1440:02d} {i // 60 % 24:02d}:{i % 60:02d}", np.array(ph)))
     return out
 
 
@@ -126,3 +126,28 @@ def test_masque_eau():
     assert list(in_water(w, np.array([[0.1, 0.5], [0.9, 0.5], [1.2, 0.5]]))) == [True, False, True]
     erangel = water_mask("Baltic_Main")
     assert erangel is not None and 0.4 < erangel.mean() < 0.55
+
+
+def test_controle_des_regles():
+    rng = np.random.default_rng(5)
+    ms = synthetic(60, rng, east=False)
+    assert all(c["ok"] for c in P.check_rules(ms))
+
+    # Un patch qui fait bouger la phase 9, élargit la phase 8 et change un rayon : tout est signalé.
+    for m in ms[:3]:
+        m.phases[8, :2] += 0.001
+        m.phases[7, :2] = m.phases[6, :2] + 0.9 * (m.phases[6, 2] - m.phases[7, 2])
+        m.phases[1, 2] += 0.001
+    alerts = {c["rule"] for c in P.check_rules(ms) if not c["ok"]}
+    assert alerts == {"phase 9 immobile", "phase 8 resserrée", "rayons fixes"}
+
+
+def test_controle_eau():
+    rng = np.random.default_rng(6)
+    ms = synthetic(60, rng, east=False)
+    ouest = np.zeros((100, 100), bool)
+    ouest[:, :20] = True  # eau loin des parties (centres entre 0,3 et 0,7) : rien à signaler
+    assert all(c["ok"] for c in P.check_rules(ms, ouest) if c["rule"] == "centre hors de l'eau")
+    milieu = np.zeros((100, 100), bool)
+    milieu[:, 50:] = True  # la moitié est en eau : les parties fabriquées y tombent souvent
+    assert not all(c["ok"] for c in P.check_rules(ms, milieu) if c["rule"] == "centre hors de l'eau")

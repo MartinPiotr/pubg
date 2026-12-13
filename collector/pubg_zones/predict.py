@@ -193,3 +193,64 @@ def evaluate(matches: list[Match], size_cm: float, seed: int = 0, k: int = K,
                         "gain_neighbors": _gain(a["neighbors"], a["rules"]),
                         **{name: _summary(v) for name, v in a.items()}})
     return out
+
+
+# --- Contrôle des règles ------------------------------------------------------------------
+# Les règles ci-dessus viennent des données, pas d'une source officielle (sauf le recentrage) :
+# un patch peut les changer sans annonce. Ce contrôle le signale.
+
+WATER_ALERT_RATIO = 0.2  # alerte si les centres dans l'eau dépassent 20 % de ce qu'aurait donné le hasard
+WATER_ALERT_MIN = 5  # … et au moins 5 centres
+OFFSET_TOLERANCE = 0.02  # tolérance sur le décalage maximal de la phase 8
+RECENT_DAYS = 14
+RECENT_MIN = 30  # parties récentes minimales pour juger la période récente
+
+
+def check_rules(matches: list[Match], mask: np.ndarray | None = None, size_cm: float = 816_000,
+                seed: int = 0) -> list[dict]:
+    """Vérifie les règles sur toutes les parties et sur les RECENT_DAYS derniers jours.
+    Chaque ligne : règle, période, nombre de parties, constaté, attendu, ok."""
+    rng = np.random.default_rng(seed)
+    out: list[dict] = []
+    if not matches:
+        return out
+    try:
+        cutoff = str(np.datetime64(max(m.date for m in matches)[:10]) - np.timedelta64(RECENT_DAYS, "D"))
+        recent = [m for m in matches if m.date >= cutoff]
+    except ValueError:  # dates mal formées : pas de période récente
+        recent = []
+    scopes = [("toutes", matches)] + ([(f"{RECENT_DAYS} derniers jours", recent)] if len(recent) >= RECENT_MIN else [])
+    for scope, ms in scopes:
+        # 1. Centre jamais dans l'eau (phases 2 et suivantes).
+        if mask is not None:
+            seen = expected = 0.0
+            for m in ms:
+                for t in range(2, len(m.phases) + 1):
+                    seen += bool(in_water(mask, m.phases[t - 1 : t, :2])[0])
+                    expected += in_water(mask, null_points(m.phases, t - 1, t, rng, 50)).mean()
+            ok = seen < WATER_ALERT_MIN or seen <= WATER_ALERT_RATIO * expected
+            out.append({"rule": "centre hors de l'eau", "scope": scope, "n": len(ms),
+                        "seen": int(seen), "expected": f"≤ {WATER_ALERT_RATIO:.0%} de {expected:.0f} (hasard)", "ok": bool(ok)})
+        # 2. Phase 8 : décalage normalisé ≤ CENTER_SPREAD[8].
+        with8 = [m for m in ms if len(m.phases) >= 8]
+        if with8:
+            offs = np.array([np.hypot(*offsets(m, 7, 8)[0]) for m in with8])
+            limit = CENTER_SPREAD[8] + OFFSET_TOLERANCE
+            out.append({"rule": "phase 8 resserrée", "scope": scope, "n": len(with8),
+                        "seen": f"max {offs.max():.2f}", "expected": f"≤ {limit:.2f}", "ok": bool(offs.max() <= limit)})
+        # 3. Phase 9 : même centre que la phase 8 (à 1 m près).
+        with9 = [m for m in ms if len(m.phases) >= 9]
+        if with9:
+            moved = int(sum(np.hypot(*(m.phases[8, :2] - m.phases[7, :2])) * size_cm / 100 > 1 for m in with9))
+            out.append({"rule": "phase 9 immobile", "scope": scope, "n": len(with9),
+                        "seen": f"{moved} déplacées", "expected": "0", "ok": bool(moved == 0)})
+        # 4. Rayons fixes par phase (au mètre près).
+        radii: dict[int, set] = {}
+        for m in ms:
+            for i, r in enumerate(m.phases[:, 2]):
+                radii.setdefault(i + 1, set()).add(round(r * size_cm / 100))
+        varying = [p for p, rs in sorted(radii.items()) if len(rs) > 1]
+        out.append({"rule": "rayons fixes", "scope": scope, "n": len(ms),
+                    "seen": "variables aux phases " + ", ".join(map(str, varying)) if varying else "fixes",
+                    "expected": "fixes", "ok": not varying})
+    return out

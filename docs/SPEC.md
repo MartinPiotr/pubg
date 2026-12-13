@@ -140,6 +140,8 @@ La zone suit des règles fixes, mesurées le 13 décembre 2026 sur les 2 020 par
 
 Avant juin 2026, le [règlement esport SUPER v6.0.0](https://wstatic-prod.pubgesports.com/web/live/static/download/UPDATED-SUPERv6.0.0.pdf) (février 2026) donnait les réglages par phase, dont le Land Ratio. Aucune version plus récente n'est publiée. Le masque d'eau de chaque carte est tiré de son image dans pubg/api-assets (`collector/pubg_zones/masks/`).
 
+**Contrôle quotidien.** Ces règles viennent des données, et un patch peut les changer sans annonce. La commande `python -m pubg_zones check` les vérifie sur toutes les parties et sur les 14 derniers jours. Une alerte se déclenche si les centres dans l'eau dépassent 20 % de ce qu'aurait donné le hasard, si la phase 8 dépasse 47 % de la place disponible, si la phase 9 bouge ou si un rayon change. Elle tourne à la fin de chaque collecte quotidienne : en cas d'alerte, le passage échoue et GitHub envoie un e-mail. Le résultat figure aussi dans `evaluate` et dans l'export (`rules_check`).
+
 **Ce que ça change pour la prévision.** On mesure trois niveaux, chacun contre le précédent : le hasard naïf, les règles du jeu, puis les tendances des parties qui ont commencé au même endroit. Résultats sur les 4 cartes de compétition (prévision de la zone finale, 20 % des parties les plus récentes en test) :
 
 | Phases connues | Règles / hasard | Tendances / règles | Zone finale dans la région 50 % des règles |

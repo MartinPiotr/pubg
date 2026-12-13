@@ -65,6 +65,7 @@ def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> di
             continue
         info = MAPS[map_name]
         scores = predict.evaluate(to_predict(ms), info["size_cm"], mask=water_mask(map_name))
+        checks = predict.check_rules(to_predict(ms), water_mask(map_name), info["size_cm"])
         doc = {
             "map": map_name, "name": info["name"], "size_cm": info["size_cm"],
             "profiles": list(CURRENT_PROFILES), "generated_at": now_iso(), "count": len(ms),
@@ -72,6 +73,7 @@ def export(conn: sqlite3.Connection, out_dir: Path, log: Callable = print) -> di
                        "neighbors": {"k": predict.K}, "grid": predict.GRID, "h_min": predict.H_MIN,
                        "test_fraction": predict.TEST_FRACTION},
             "scores": scores,
+            "rules_check": checks,
             "fields": ["x", "y", "r", "t", "alive"],
             "matches": ms,
         }
@@ -102,3 +104,8 @@ def score_table(scores: list[dict], pairs=((1, 2), (1, 9), (3, 9), (5, 9), (6, 9
                      f"{'x%.2f' % s['gain_neighbors']:>16} | {ru['hit50']:>28.0%} | "
                      f"{ru['area50_km2'] * 1e6:>13,.0f} m² / {na['area50_km2'] * 1e6:>9,.0f} m²")
     return lines
+
+
+def check_table(checks: list[dict]) -> list[str]:
+    return [f"  {'OK    ' if c['ok'] else 'ALERTE'} {c['rule']:<22} {c['scope']:<18} n={c['n']:<5} "
+            f"constaté : {c['seen']} (attendu : {c['expected']})" for c in checks]

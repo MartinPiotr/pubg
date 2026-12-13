@@ -83,3 +83,9 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Base du $(date -u +%Y-%m-%d) : $after parties retenues"
           git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      # Les règles de placement viennent des données : un patch peut les changer sans annonce.
+      # En cas d'alerte, le passage échoue (après l'enregistrement de la base) et GitHub envoie un e-mail.
+      - name: Contrôler les règles de zone
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        run: uv run --project collector python -m pubg_zones check

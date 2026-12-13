@@ -11,10 +11,10 @@ from .api import PubgClient, load_api_key
 from .collect import collect
 from .db import connect
 from .discover import DEFAULT_MAX_PLAYERS, DEFAULT_SINCE, discover
-from .export import export, load, score_table, to_predict
+from .export import check_table, export, load, score_table, to_predict
 from .maps import MAPS
 from .masks import water_mask
-from .predict import evaluate
+from .predict import check_rules, evaluate
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DB = REPO / "data" / "pubg.sqlite"
@@ -53,7 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("stats", help="résumé de la base")
     e = sub.add_parser("export", help="écrit le JSON du site, scores compris")
     e.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    sub.add_parser("evaluate", help="affiche les scores de qualité des prévisions")
+    sub.add_parser("evaluate", help="contrôle des règles et scores de qualité des prévisions")
+    sub.add_parser("check", help="contrôle des règles seul ; code de sortie 1 en cas d'alerte")
     args = ap.parse_args(argv)
 
     conn = connect(args.db)
@@ -63,13 +64,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         export(conn, args.out)
         return 0
-    if args.cmd == "evaluate":
+    if args.cmd in ("evaluate", "check"):
+        alerts = []
         for map_name, ms in sorted(load(conn).items()):
             if len(ms) < 30:
                 continue
-            print(f"\n{MAPS[map_name]['name']} ({len(ms)} parties ; test sur les 20 % les plus récentes)")
+            checks = check_rules(to_predict(ms), water_mask(map_name), MAPS[map_name]["size_cm"])
+            print(f"\n{MAPS[map_name]['name']} ({len(ms)} parties) : contrôle des règles")
+            print("\n".join(check_table(checks)))
+            alerts += [f"{MAPS[map_name]['name']} : {c['rule']} ({c['scope']}, constaté : {c['seen']})" for c in checks if not c["ok"]]
+            if args.cmd == "check":
+                continue
+            print(f"Scores (test sur les 20 % les plus récentes)")
             print("\n".join(score_table(evaluate(to_predict(ms), MAPS[map_name]["size_cm"], mask=water_mask(map_name)))))
-        return 0
+        for a in alerts:
+            print(f"::warning::Règle de zone à revoir : {a}" if os.environ.get("GITHUB_ACTIONS") else f"ALERTE : {a}")
+        return 1 if alerts and args.cmd == "check" else 0
     key = load_api_key()
     if args.cmd == "discover" and not key:
         print("PUBG_API_KEY manquante (.env ou variable d'environnement)", file=sys.stderr)
