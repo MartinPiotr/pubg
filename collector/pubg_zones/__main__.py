@@ -11,10 +11,14 @@ from .api import PubgClient, load_api_key
 from .collect import collect
 from .db import connect
 from .discover import DEFAULT_MAX_PLAYERS, DEFAULT_SINCE, discover
+from .export import export, load, score_table, to_predict
+from .maps import MAPS
+from .predict import evaluate
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DB = REPO / "data" / "pubg.sqlite"
 DEFAULT_MANUAL = REPO / "collector" / "seeds" / "manual_matches.csv"
+DEFAULT_OUT = REPO / "data"
 
 
 def stats(conn) -> None:
@@ -46,11 +50,24 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("collect", help="traite les parties pending")
     c.add_argument("--limit", type=int)
     sub.add_parser("stats", help="résumé de la base")
+    e = sub.add_parser("export", help="écrit le JSON du site, scores compris")
+    e.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    sub.add_parser("evaluate", help="affiche les scores de qualité des prévisions")
     args = ap.parse_args(argv)
 
     conn = connect(args.db)
     if args.cmd == "stats":
         stats(conn)
+        return 0
+    if args.cmd == "export":
+        export(conn, args.out)
+        return 0
+    if args.cmd == "evaluate":
+        for map_name, ms in sorted(load(conn).items()):
+            if len(ms) < 30:
+                continue
+            print(f"\n{MAPS[map_name]['name']} ({len(ms)} parties ; test sur les 20 % les plus récentes)")
+            print("\n".join(score_table(evaluate(to_predict(ms), MAPS[map_name]["size_cm"]))))
         return 0
     key = load_api_key()
     if args.cmd == "discover" and not key:
