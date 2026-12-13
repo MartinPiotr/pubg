@@ -4,7 +4,7 @@
 
 ## Objectif du projet
 
-Le site montre comment la zone (le cercle blanc) évolue de phase en phase, selon l'endroit où apparaît la première zone. À terme, il doit faire ressortir des tendances : « quand la phase 1 tombe ici, la zone finale finit plutôt là ».
+Le site prévoit où ira la zone (le cercle blanc) à partir de l'endroit où tombent les premières zones. On clique où tombe la phase 1, et le site montre où sont allées les zones suivantes, jusqu'à la zone finale, dans les parties passées qui ont commencé au même endroit. La prévision s'affine à chaque phase connue. C'est une probabilité, jamais une certitude : le site affiche toujours à quel point elle fait mieux que le hasard.
 
 Ce document sert de cahier des charges pour Claude Code. Il contient tout ce qu'il faut savoir sur les données (vérifié le 13 décembre 2026 sur une vraie partie), l'architecture visée et un plan de développement par étapes.
 
@@ -192,23 +192,22 @@ CREATE TABLE IF NOT EXISTS tournaments (
 
 ## Fonctionnalités du site
 
-Le cœur de la première version tient en un geste : on sélectionne une région de la carte où tombe la phase 1, et on voit où sont allées les zones suivantes dans les parties correspondantes.
+Le cœur de la première version est la prévision : on clique où tombe la phase 1, et on voit où iront probablement les zones suivantes, avec la fiabilité de cette prévision.
 
 **Première version (MVP) :**
 
 1. **Filtres** : carte, type de partie (scrim ou tournoi), perspective (TPP ou FPP), période. Le nombre de parties retenues est toujours affiché.
 2. **Carte des premières zones** : l'image de la carte avec un point par centre de phase 1, ou une carte de densité quand il y a beaucoup de points.
-3. **Sélection de la zone de départ** : l'utilisateur trace un cercle ou clique une case d'une grille (8 × 8 par défaut). Seules les parties dont la phase 1 tombe dedans restent.
-4. **Évolution par phase** : un curseur choisit la phase N (2 à 8). Pour les parties retenues, on affiche les cercles de la phase N en transparence et une carte de densité de leurs centres.
-5. **Détail d'une partie** : un clic sur une partie affiche ses cercles imbriqués, le tableau de ses phases et un lien vers la partie.
-6. **Avertissement d'échantillon** : un message « tendance peu fiable » quand moins de 30 parties sont retenues.
-7. **URL partageable** : l'état des filtres et de la sélection est enregistré dans l'URL.
+3. **Prévision** : on clique le centre de la phase 1. Le site prend les k parties dont la phase 1 est la plus proche (k = 50 par défaut) et affiche, pour chaque phase suivante jusqu'à la zone finale, une carte de probabilité de son centre. Un curseur choisit la phase affichée (2 à 9), avec les cercles des parties retenues en transparence.
+4. **Affinage** : on peut ensuite cliquer le centre de la phase 2, puis de la 3, et ainsi de suite. Le site ne garde que les parties dont le début est proche de toutes les phases connues, et la prévision se resserre.
+5. **Fiabilité** : le nombre de parties utilisées est toujours affiché, avec un message « prévision peu fiable » sous 30 parties. Le score de qualité de la carte est affiché à côté (voir « Mesure de la qualité des prévisions »).
+6. **Détail d'une partie** : un clic sur une partie affiche ses cercles imbriqués, le tableau de ses phases et un lien vers la partie.
+7. **URL partageable** : l'état des filtres et des phases cliquées est enregistré dans l'URL.
 
 **Évolutions ensuite :**
 
 - **Comparaison au hasard** : pour chaque case de départ, l'écart entre la distribution observée et ce que donnerait une zone tirée au hasard (voir la section sur les méthodes d'analyse).
 - **Champ de vecteurs** : une flèche par case de départ, qui montre le déplacement moyen de la zone finale.
-- **Mode prédiction** : on clique le centre de la phase 1 (et éventuellement de la phase 2), et le site affiche une carte de probabilité pour la zone finale.
 - **Filtre par patch ou par saison**, et une pondération qui favorise les parties récentes.
 - **Export CSV** des parties filtrées.
 
@@ -232,6 +231,14 @@ Ici c est le centre et r le rayon. Ce vecteur tombe toujours dans le disque unit
 
 **5. Calculs côté navigateur.** Les voisinages et les densités se calculent en JavaScript sur le JSON exporté. Les simulations du modèle nul sont plus lourdes : on les précalcule à l'export, par carte et par phase.
 
+**6. Mesure de la qualité des prévisions.** Une prévision ne vaut que si l'on mesure sa fiabilité. On la teste sur des parties que le modèle n'a pas vues : les 20 % les plus récentes de chaque carte, prévues à partir des 80 % plus anciennes. Pour chaque partie de test et chaque nombre de phases connues (1, puis 2, puis 3…), on mesure :
+
+- **Distance** : l'écart, en mètres, entre le centre réel de la zone finale et le centre le plus probable prévu.
+- **Taux de réussite** : la part des parties dont la zone finale réelle tombe dans la région « 50 % les plus probables » de la prévision. Une prévision bien calibrée y met environ 50 % des parties, et cette région doit être nettement plus petite que celle d'une prévision au hasard.
+- **Gain sur le hasard** : les mêmes mesures pour le modèle nul (point 3). C'est le chiffre clé.
+
+Les scores se calculent à l'export et sont écrits dans le JSON de chaque carte. Le site les affiche, par exemple : « avec la phase 1 connue, la zone finale tombe dans la région prévue 52 % du temps, pour une région 3 fois plus petite qu'au hasard ».
+
 ## Plan de développement pour Claude Code
 
 Stack recommandée : un collecteur en Python 3.12 (`httpx`, SQLite, `pytest`) et un site statique en Vite + TypeScript avec Canvas 2D (`d3-contour` pour les densités). Le site est déployé sur GitHub Pages, et la collecte tourne chaque jour via GitHub Actions. Chaque étape se termine par son critère de validation, avant de passer à la suivante.
@@ -246,15 +253,15 @@ Stack recommandée : un collecteur en Python 3.12 (`httpx`, SQLite, `pytest`) et
    - Validation : une commande `discover` ajoute des parties `pending` et indique leur nombre par source.
 5. **Ingestion** : une commande `collect` idempotente qui traite les parties `pending`, saute celles déjà traitées, rejette celles qui ne sont pas en `esports-squad` ou `esports-squad-fpp`, calcule `zone_profile` et note les erreurs dans la base.
    - Validation : la relancer deux fois de suite n'ajoute rien.
-6. **Export** : une commande `export` qui écrit le JSON par carte, plus un `maps.json` (taille de la carte, image, nom affiché). Par défaut, seulement le profil de zone actuel et les parties postérieures à la dernière refonte de chaque carte.
-   - Validation : le JSON d'exemple fait moins de 1 Ko par partie.
+6. **Export** : une commande `export` qui écrit le JSON par carte, plus un `maps.json` (taille de la carte, image, nom affiché). Par défaut, seulement le profil de zone actuel et les parties postérieures à la dernière refonte de chaque carte. Une commande `evaluate` calcule les scores de qualité des prévisions et les ajoute à l'export.
+   - Validation : le JSON d'exemple fait moins de 1 Ko par partie, et chaque carte a ses scores, comparés au hasard.
 7. **Site, écran carte** : image de la carte, conversion de coordonnées, filtres, points des premières zones.
    - Validation : les cercles de la partie de référence tombent bien à l'ouest de Taego, un peu au sud du centre (x ≈ 0,22, y ≈ 0,64).
-8. **Sélection et curseur de phase** : sélection par voisinage (k plus proches), cercles de la phase N, densité, nombre de parties et avertissement d'échantillon.
+8. **Prévision** : sélection par voisinage (k plus proches), cartes de probabilité des phases suivantes, affinage par les phases connues, nombre de parties, avertissement et score de qualité.
 9. **Détail d'une partie et URL partageable.**
-10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée d'un passage à l'autre, en artefact ou commitée.
+10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée dans la branche `data`, remplacée à chaque passage. En place depuis le 13 décembre 2026 avec `discover` et `collect` ; `export` et le déploiement s'y ajouteront.
     - Validation : deux exécutions à 24 h d'écart ajoutent des parties.
-11. **Analyses avancées** : modèle nul, champ de vecteurs, puis mode prédiction.
+11. **Analyses avancées** : modèle nul avec masque terre/eau, comparaison au hasard affichée sur la carte, champ de vecteurs.
 
 ## Pièges et points d'attention
 
