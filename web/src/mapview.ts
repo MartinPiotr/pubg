@@ -21,6 +21,11 @@ export class MapView {
   private selected: Match | null = null
   private dpr = Math.max(1, window.devicePixelRatio || 1)
   onSelect: (m: Match | null) => void = () => {}
+  /** Si défini, un clic donne ses coordonnées de carte au lieu de sélectionner une partie. */
+  onMapClick: ((x: number, y: number) => void) | null = null
+  /** Couche dessinée par-dessus la carte (prévision). */
+  overlay: ((ctx: CanvasRenderingContext2D, view: MapView) => void) | null = null
+  private dimPoints = false
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -39,10 +44,15 @@ export class MapView {
     this.fit()
   }
 
-  setMatches(ms: Match[], selected: Match | null) {
+  setMatches(ms: Match[], selected: Match | null, dimPoints = false) {
     this.matches = ms
     this.selected = selected
+    this.dimPoints = dimPoints
     this.draw()
+  }
+
+  get scale() {
+    return this.view.scale
   }
 
   // --- Conversions ----------------------------------------------------------------------
@@ -140,6 +150,11 @@ export class MapView {
   }
 
   private click(cx: number, cy: number) {
+    if (this.onMapClick) {
+      const [x, y] = this.toMap(cx, cy)
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1) this.onMapClick(x, y)
+      return
+    }
     let best: Match | null = null
     let bestD = 12 // pixels
     for (const m of this.matches) {
@@ -174,11 +189,16 @@ export class MapView {
       ctx.beginPath()
       ctx.arc(x, y, r, 0, Math.PI * 2)
       ctx.fillStyle = m.type === 't' ? COLORS.tournoi : COLORS.scrim
-      ctx.globalAlpha = this.selected ? 0.25 : 0.7
+      ctx.globalAlpha = this.selected || this.dimPoints ? 0.18 : 0.7
       ctx.fill()
     }
     ctx.globalAlpha = 1
     if (this.selected) this.drawMatch(this.selected)
+    if (this.overlay) {
+      ctx.save()
+      this.overlay(ctx, this)
+      ctx.restore()
+    }
   }
 
   private drawMatch(m: Match) {

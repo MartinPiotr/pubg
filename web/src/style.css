@@ -303,3 +303,127 @@ canvas.loading {
     order: 10;
   }
 }
+
+/* --- Modes ----------------------------------------------------------------------------- */
+
+.modes button {
+  padding: 9px 4px;
+  font-size: 13.5px;
+}
+
+.mode-matches,
+.mode-predict {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* --- Prévision ------------------------------------------------------------------------- */
+
+.mode-predict {
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.mode-predict p {
+  margin: 0;
+}
+
+.lead {
+  color: var(--muted);
+}
+
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.steps .done {
+  color: var(--muted);
+}
+
+.steps .todo {
+  color: var(--text);
+}
+
+.targets button {
+  font-variant-numeric: tabular-nums;
+}
+
+.result {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.result .big {
+  font-size: 15px;
+}
+
+.result strong {
+  color: #ff8aa0;
+}
+
+.reliability {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.reliability strong {
+  color: var(--text) !important;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions button {
+  flex: 1;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.how {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.how summary {
+  cursor: pointer;
+  color: var(--text);
+}
+
+.how p {
+  margin-top: 8px !important;
+}
+
+.legend .band50 {
+  background: rgb(255 92 122 / 0.75);
+  border-radius: 2px;
+}
+
+.legend .band90 {
+  background: rgb(245 185 66 / 0.45);
+  border-radius: 2px;
+}
+
+/* Les blocs de la colonne gardent leur hauteur : c'est la colonne qui défile. */
+.panel > * {
+  flex-shrink: 0;
+}

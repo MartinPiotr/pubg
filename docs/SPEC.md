@@ -286,7 +286,8 @@ Stack recommandée : un collecteur en Python 3.12 (`httpx`, SQLite, `pytest`) et
    - Validation : le JSON d'exemple fait moins de 1 Ko par partie, et chaque carte a ses scores, comparés au hasard.
 7. **Site, écran carte** : image de la carte, conversion de coordonnées, filtres, points des premières zones.
    - Validation : les cercles de la partie de référence tombent bien à l'ouest de Taego, un peu au sud du centre (x ≈ 0,22, y ≈ 0,64).
-8. **Prévision** : sélection par voisinage (k plus proches), cartes de probabilité des phases suivantes, affinage par les phases connues, nombre de parties, avertissement et score de qualité.
+8. **Prévision** : on clique le centre de la zone actuelle, puis de chaque nouvelle zone. Le site affiche la carte de probabilité de la phase choisie (la zone finale par défaut), calculée dans le navigateur d'après les règles du jeu (`web/src/predict.ts`, même modèle que `rules_points` en Python) : régions à 50 % et 90 %, distance maximale possible, fiabilité mesurée. Un clic hors de la place disponible est ramené au bord, un clic dans l'eau est signalé. Les tendances ne s'ajoutent que si leur score dépasse celui des règles.
+   - Validation : sur la partie de référence, les phases 1 à 7 connues placent la zone finale à moins de 17 m, et le vrai centre final est dans la région prévue.
 9. **Détail d'une partie et URL partageable.**
 10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée dans le dépôt privé `pubg-data`, remplacée à chaque passage (le dépôt du code est public, la base contient des pseudos de joueurs). En place depuis le 13 décembre 2026 avec `discover` et `collect` ; `export` et le déploiement s'y ajouteront.
     - Validation : deux exécutions à 24 h d'écart ajoutent des parties.

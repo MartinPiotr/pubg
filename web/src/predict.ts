@@ -1,0 +1,192 @@
+// Prévision par les règles du jeu, dans le navigateur. Même modèle que collector/pubg_zones/predict.py
+// (rules_points) : toute modification de l'un doit être reportée dans l'autre.
+//
+// À partir du centre réel de la phase `known`, chaque phase suivante est tirée uniformément dans la place
+// disponible (r[n] - r[n+1]), réduite par CENTER_SPREAD (phase 8 : 45 %, phase 9 : 0) ; un centre qui tombe
+// dans l'eau est retiré. On obtient N centres possibles pour la phase cible, transformés en densité.
+
+import type { MapData } from './data'
+
+export const SAMPLES = 4000
+const GRID = 160 // cases de la fenêtre de densité, par côté
+const H_MIN = 0.0008 // largeur minimale du noyau, environ 6,5 m sur une carte de 8 km
+
+export interface Rules {
+  radii: number[] // rayon de chaque phase (index 0 = phase 1), en coordonnées 0-1
+  spread: Record<number, number> // décalage maximal en part de la place disponible (1 si absent)
+}
+
+export function rulesFrom(data: MapData): Rules {
+  // Les rayons sont fixes pour le profil actuel : ceux de la partie la plus longue suffisent.
+  const longest = data.matches.reduce((a, m) => (m.phases.length > a.phases.length ? m : a))
+  const spread: Record<number, number> = {}
+  const cs = (data as unknown as { method?: { rules?: { center_spread?: Record<string, number> } } }).method?.rules
+    ?.center_spread
+  for (const [k, v] of Object.entries(cs ?? { 8: 0.45, 9: 0 })) spread[Number(k)] = v
+  return { radii: longest.phases.map((p) => p[2]), spread }
+}
+
+/** Place disponible pour passer de la phase `phase - 1` à `phase` (1-indexée), règles comprises. */
+export function room(rules: Rules, phase: number): number {
+  const r = rules.radii
+  return Math.max(r[phase - 2] - r[phase - 1], 0) * (rules.spread[phase] ?? 1)
+}
+
+/** Distance maximale entre le centre de la phase `known` et celui de la phase `target`. */
+export function maxReach(rules: Rules, known: number, target: number): number {
+  let d = 0
+  for (let p = known + 1; p <= target; p++) d += room(rules, p)
+  return d
+}
+
+export class WaterMask {
+  private bits: Uint8Array
+  private size: number
+
+  constructor(bits: Uint8Array, size: number) {
+    this.bits = bits
+    this.size = size
+  }
+
+  static async load(src: string): Promise<WaterMask> {
+    const img = new Image()
+    img.src = src
+    await img.decode()
+    const c = document.createElement('canvas')
+    c.width = img.width
+    c.height = img.height
+    const ctx = c.getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    const px = ctx.getImageData(0, 0, c.width, c.height).data
+    const bits = new Uint8Array(c.width * c.height)
+    for (let i = 0; i < bits.length; i++) bits[i] = px[i * 4] > 127 ? 1 : 0 // blanc = eau
+    return new WaterMask(bits, c.width)
+  }
+
+  water(x: number, y: number): boolean {
+    if (x < 0 || x > 1 || y < 0 || y > 1) return true
+    const n = this.size
+    return this.bits[Math.min(n - 1, Math.floor(y * n)) * n + Math.min(n - 1, Math.floor(x * n))] === 1
+  }
+}
+
+/** Centres possibles de la phase `target`, à partir du centre (x, y) de la phase `known`. */
+export function samplePoints(
+  rules: Rules,
+  mask: WaterMask | null,
+  x: number,
+  y: number,
+  known: number,
+  target: number,
+  n = SAMPLES,
+  rand: () => number = Math.random,
+): Float64Array {
+  const pts = new Float64Array(n * 2)
+  for (let i = 0; i < n; i++) {
+    let cx = x
+    let cy = y
+    for (let p = known + 1; p <= target; p++) {
+      const rm = room(rules, p)
+      if (rm === 0) continue
+      for (let tries = 0; tries < 60; tries++) {
+        const a = rand() * 2 * Math.PI
+        const d = rm * Math.sqrt(rand())
+        const nx = cx + Math.cos(a) * d
+        const ny = cy + Math.sin(a) * d
+        if (!mask || !mask.water(nx, ny)) {
+          cx = nx
+          cy = ny
+          break
+        }
+      } // sans terre trouvée, le centre reste où il était
+    }
+    pts[i * 2] = cx
+    pts[i * 2 + 1] = cy
+  }
+  return pts
+}
+
+export interface Density {
+  x0: number // coin haut-gauche de la fenêtre, coordonnées 0-1
+  y0: number
+  size: number // côté de la fenêtre
+  grid: number
+  values: Float64Array // somme 1, index [y * grid + x]
+  t50: number // seuil de densité de la région 50 %
+  t90: number
+  area50: number // part de la carte couverte par la région 50 %
+  mode: [number, number] // point le plus probable
+}
+
+/** Densité (histogramme lissé par un noyau gaussien) sur une fenêtre carrée autour des points. */
+export function density(pts: Float64Array): Density {
+  const n = pts.length / 2
+  let minX = 1, maxX = 0, minY = 1, maxY = 0, sx = 0, sy = 0, sxx = 0, syy = 0
+  for (let i = 0; i < n; i++) {
+    const x = pts[i * 2], y = pts[i * 2 + 1]
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y)
+    sx += x; sy += y; sxx += x * x; syy += y * y
+  }
+  const varx = sxx / n - (sx / n) ** 2
+  const vary = syy / n - (sy / n) ** 2
+  const sigma = Math.sqrt(Math.max((varx + vary) / 2, 0))
+  const h = Math.max(H_MIN, sigma * n ** (-1 / 6))
+  const size = Math.max(maxX - minX, maxY - minY) + 8 * h
+  const x0 = (minX + maxX) / 2 - size / 2
+  const y0 = (minY + maxY) / 2 - size / 2
+  const cell = size / GRID
+  const hist = new Float64Array(GRID * GRID)
+  for (let i = 0; i < n; i++) {
+    const gx = Math.min(GRID - 1, Math.max(0, Math.floor((pts[i * 2] - x0) / cell)))
+    const gy = Math.min(GRID - 1, Math.max(0, Math.floor((pts[i * 2 + 1] - y0) / cell)))
+    hist[gy * GRID + gx] += 1
+  }
+  const values = blur(hist, GRID, h / cell)
+  let total = 0
+  for (const v of values) total += v
+  let best = 0
+  for (let i = 0; i < values.length; i++) {
+    values[i] /= total
+    if (values[i] > values[best]) best = i
+  }
+  const sorted = Float64Array.from(values).sort().reverse()
+  let cum = 0, t50 = 0, t90 = 0, cells50 = 0
+  for (let i = 0; i < sorted.length; i++) {
+    cum += sorted[i]
+    if (!t50 && cum >= 0.5) { t50 = sorted[i]; cells50 = i + 1 }
+    if (!t90 && cum >= 0.9) { t90 = sorted[i]; break }
+  }
+  return {
+    x0, y0, size, grid: GRID, values, t50, t90,
+    area50: cells50 * cell * cell,
+    mode: [x0 + ((best % GRID) + 0.5) * cell, y0 + (Math.floor(best / GRID) + 0.5) * cell],
+  }
+}
+
+/** Flou gaussien séparable, sigma en cases. */
+function blur(src: Float64Array, g: number, sigma: number): Float64Array {
+  const rad = Math.max(1, Math.ceil(sigma * 3))
+  const k = new Float64Array(rad * 2 + 1)
+  for (let i = -rad; i <= rad; i++) k[i + rad] = Math.exp(-(i * i) / (2 * sigma * sigma))
+  const tmp = new Float64Array(src.length)
+  const out = new Float64Array(src.length)
+  for (let y = 0; y < g; y++)
+    for (let x = 0; x < g; x++) {
+      let s = 0
+      for (let i = -rad; i <= rad; i++) {
+        const xx = x + i
+        if (xx >= 0 && xx < g) s += src[y * g + xx] * k[i + rad]
+      }
+      tmp[y * g + x] = s
+    }
+  for (let y = 0; y < g; y++)
+    for (let x = 0; x < g; x++) {
+      let s = 0
+      for (let i = -rad; i <= rad; i++) {
+        const yy = y + i
+        if (yy >= 0 && yy < g) s += tmp[yy * g + x] * k[i + rad]
+      }
+      out[y * g + x] = s
+    }
+  return out
+}
