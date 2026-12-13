@@ -1,7 +1,7 @@
 import './style.css'
 import { applyFilters, loadIndex, loadMap, url, type Filters, type MapData, type MapInfo, type Match, type Score } from './data'
 import { COLORS, MapView } from './mapview'
-import { density, maxReach, room, rulesFrom, samplePoints, WaterMask, type Density, type Rules } from './predict'
+import { density, distanceQuantiles, maxReach, room, rulesFrom, samplePoints, WaterMask, type Density, type Rules } from './predict'
 
 // --- État, gardé dans l'URL -------------------------------------------------------------------
 
@@ -102,7 +102,7 @@ let index: MapInfo[] = []
 let data: MapData | null = null
 let rules: Rules | null = null
 let mask: WaterMask | null = null
-let forecast: { dens: Density; image: HTMLCanvasElement; known: number; target: number } | null = null
+let forecast: { dens: Density; image: HTMLCanvasElement; known: number; target: number; d50: number; d90: number } | null = null
 let note = '' // message après un clic corrigé
 const state: State = {
   map: 'Baltic_Main', mode: 'predict', type: 'all', persp: 'all', days: 0, match: '', pred: [], target: 0,
@@ -142,9 +142,12 @@ function renderChrome() {
   })
   $('.legend').innerHTML =
     state.mode === 'predict'
-      ? `<span><i style="background:${COLORS.circle}"></i>Zones connues</span>
-         <span><i class="band50"></i>50 % de chances</span><span><i class="band90"></i>90 %</span>
-         <span class="hint">Centres possibles de la zone prévue, d'après les règles du jeu.</span>`
+      ? forecast
+        ? `<span><i class="band50"></i>Le centre de ${zoneName(forecast.target)} a 50 % de chances d'être ici</span>
+           <span><i class="band90"></i>90 %</span>
+           ${(rules?.radii[forecast.target - 1] ?? 0) * meters() >= 1 ? `<span><i class="ring"></i>Taille de ${zoneName(forecast.target)}</span>` : ''}`
+        : `<span><i style="background:${COLORS.circle}"></i>Zones connues</span>
+           <span class="hint">Cliquez le centre de la zone actuelle.</span>`
       : `<span><i style="background:${COLORS.scrim}"></i>Scrim</span>
          <span><i style="background:${COLORS.tournoi}"></i>Tournoi</span>
          <span class="hint">Un point = le centre de la phase 1 d'une partie. Cliquez-en un pour voir ses zones.</span>`
@@ -244,8 +247,10 @@ function compute() {
   if (known >= lastPhase()) return
   const target = targetPhase()
   const [x, y] = state.pred[known - 1]
-  const dens = density(samplePoints(rules, mask, x, y, known, target))
-  forecast = { dens, image: heatmap(dens), known, target }
+  const pts = samplePoints(rules, mask, x, y, known, target)
+  const dens = density(pts, [x, y])
+  const [d50, d90] = distanceQuantiles(pts, x, y, [0.5, 0.9])
+  forecast = { dens, image: heatmap(dens), known, target, d50, d90 }
 }
 
 function heatmap(d: Density): HTMLCanvasElement {
@@ -304,8 +309,21 @@ function drawForecast(ctx: CanvasRenderingContext2D, v: MapView) {
     ctx.stroke()
     ctx.setLineDash([])
   }
-  // Point le plus probable (ou centre exact quand il n'y a plus de déplacement possible)
+  // Taille réelle de la zone prévue, autour du point le plus probable
   const [mx, my] = v.toCanvas(...dens.mode)
+  const tr = rules.radii[forecast.target - 1] * v.scale
+  if (tr > 3) {
+    ctx.beginPath()
+    ctx.arc(mx, my, tr, 0, Math.PI * 2)
+    ctx.setLineDash([2, 4])
+    ctx.strokeStyle = COLORS.circle
+    ctx.globalAlpha = 0.9
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.globalAlpha = 1
+  }
+  // Point le plus probable (ou centre exact quand il n'y a plus de déplacement possible)
   ctx.beginPath()
   ctx.arc(mx, my, 4, 0, Math.PI * 2)
   ctx.fillStyle = COLORS.final
@@ -346,23 +364,33 @@ function renderPredict() {
     const sc = scoreFor(k, t)
     const area = forecast.dens.area50 * m * m
     const targets = Array.from({ length: last - k }, (_, i) => k + 1 + i)
-      .map((p) => `<button data-t="${p}" aria-pressed="${p === t}">${p === last ? 'Finale' : p}</button>`)
+      .map((p) => `<button data-t="${p}" aria-pressed="${p === t}" title="${zoneName(p)}">${p === last ? 'Finale' : p}</button>`)
       .join('')
+    const zone = zoneName(t)
+    const radius = rules.radii[t - 1] * m
     body = `
       <div class="field"><span>Prévoir</span><div class="seg targets">${targets}</div></div>
       <div class="result">
+        <h3>Où tombera le centre de ${zone}${t === last ? ` (phase ${t})` : ''}</h3>
         ${
           reach === 0
-            ? `<p class="big">La phase ${t} aura <strong>le même centre</strong> que la phase ${k}.</p>`
-            : `<p class="big">Centre de la ${t === last ? 'zone finale' : `phase ${t}`} : à moins de
-                 <strong>${fmtMeters(reach * m)}</strong> du centre de la phase ${k}.</p>
-               <p>Région à 50 % de chances : <strong>${fmtArea(area)}</strong>.</p>`
+            ? `<p class="big">Au <strong>même endroit</strong> que le centre de la phase ${k} : ${zone} se referme sur ce point.</p>`
+            : `<table class="dist">
+                 <tr><td>Dans 50 % des cas</td><td>à moins de <strong>${fmtMeters(forecast.d50 * m)}</strong></td></tr>
+                 <tr><td>Dans 90 % des cas</td><td>à moins de <strong>${fmtMeters(forecast.d90 * m)}</strong></td></tr>
+                 <tr><td>Au maximum</td><td><strong>${fmtMeters(reach * m)}</strong></td></tr>
+               </table>
+               <p class="sub">Distances mesurées depuis le centre de la phase ${k}. Rouge : la région où le centre a 50 % de
+               chances de tomber (${fmtArea(area)}) ; jaune : 90 % ; pointillés rouges : la limite qu'il ne peut pas dépasser.</p>`
         }
+        <p class="sub">${zone[0].toUpperCase() + zone.slice(1)} elle-même ${
+          radius >= 1 ? `aura un rayon de <strong>${fmtMeters(radius)}</strong> (cercle en pointillés blancs autour du point le plus probable).` : 'se referme en un point.'
+        }</p>
         ${
           sc
-            ? `<p class="reliability">Mesuré sur ${sc.n_test} parties récentes : la vraie zone est tombée dans la région
-                 à 50 % dans <strong>${Math.round(sc.rules.hit50 * 100)} %</strong> des cas
-                 (${fmtGain(sc.gain_rules)} par rapport à un tirage au hasard).</p>`
+            ? `<p class="reliability">Mesuré sur ${sc.n_test} parties récentes : le vrai centre est tombé dans la région rouge
+                 dans <strong>${Math.round(sc.rules.hit50 * 100)} %</strong> des cas
+                 (${fmtGain(sc.gain_rules)} qu'un tirage au hasard).</p>`
             : ''
         }
       </div>`
@@ -402,6 +430,7 @@ function renderPredict() {
 }
 
 const meters = () => (data ? data.size_cm / 100 : 8160)
+const zoneName = (p: number) => (p === lastPhase() ? 'la zone finale' : `la zone ${p}`)
 
 // --- Chargement d'une carte ---------------------------------------------------------------------
 

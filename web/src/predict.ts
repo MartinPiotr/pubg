@@ -7,7 +7,9 @@
 
 import type { MapData } from './data'
 
-export const SAMPLES = 4000
+export const SAMPLES = 20000
+const SMOOTH = 0.3 // largeur du noyau, en part de l'écart-type des points
+const TIE_BREAK = 0.2 // départage des endroits également probables : 20 % de moins au bord de la fenêtre
 const GRID = 160 // cases de la fenêtre de densité, par côté
 const H_MIN = 0.0008 // largeur minimale du noyau, environ 6,5 m sur une carte de 8 km
 
@@ -118,8 +120,11 @@ export interface Density {
   mode: [number, number] // point le plus probable
 }
 
-/** Densité (histogramme lissé par un noyau gaussien) sur une fenêtre carrée autour des points. */
-export function density(pts: Float64Array): Density {
+/** Densité (histogramme lissé par un noyau gaussien) sur une fenêtre carrée autour des points.
+ * `from` : le centre connu. Quand plusieurs endroits sont également probables (tirage uniforme), la région à 50 %
+ * n'est pas unique ; on retient alors la plus centrée sur ce point (léger départage, TIE_BREAK), au lieu de suivre
+ * le bruit des tirages. */
+export function density(pts: Float64Array, from?: [number, number]): Density {
   const n = pts.length / 2
   let minX = 1, maxX = 0, minY = 1, maxY = 0, sx = 0, sy = 0, sxx = 0, syy = 0
   for (let i = 0; i < n; i++) {
@@ -130,7 +135,7 @@ export function density(pts: Float64Array): Density {
   const varx = sxx / n - (sx / n) ** 2
   const vary = syy / n - (sy / n) ** 2
   const sigma = Math.sqrt(Math.max((varx + vary) / 2, 0))
-  const h = Math.max(H_MIN, sigma * n ** (-1 / 6))
+  const h = Math.max(H_MIN, sigma * SMOOTH)
   const size = Math.max(maxX - minX, maxY - minY) + 8 * h
   const x0 = (minX + maxX) / 2 - size / 2
   const y0 = (minY + maxY) / 2 - size / 2
@@ -142,6 +147,14 @@ export function density(pts: Float64Array): Density {
     hist[gy * GRID + gx] += 1
   }
   const values = blur(hist, GRID, h / cell)
+  if (from) {
+    const half = size / 2
+    for (let gy = 0; gy < GRID; gy++)
+      for (let gx = 0; gx < GRID; gx++) {
+        const d = Math.hypot(x0 + (gx + 0.5) * cell - from[0], y0 + (gy + 0.5) * cell - from[1])
+        values[gy * GRID + gx] *= 1 - TIE_BREAK * Math.min(1, d / half)
+      }
+  }
   let total = 0
   for (const v of values) total += v
   let best = 0
@@ -189,4 +202,13 @@ function blur(src: Float64Array, g: number, sigma: number): Float64Array {
       out[y * g + x] = s
     }
   return out
+}
+
+/** Distances (en coordonnées 0-1) entre (x, y) et les points, aux quantiles demandés. */
+export function distanceQuantiles(pts: Float64Array, x: number, y: number, qs: number[]): number[] {
+  const n = pts.length / 2
+  const d = new Float64Array(n)
+  for (let i = 0; i < n; i++) d[i] = Math.hypot(pts[i * 2] - x, pts[i * 2 + 1] - y)
+  d.sort()
+  return qs.map((q) => d[Math.min(n - 1, Math.floor(q * n))])
 }
