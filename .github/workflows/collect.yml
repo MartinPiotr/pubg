@@ -1,5 +1,6 @@
 # Collecte quotidienne des zones PUBG (docs/SPEC.md, étape 10).
-# La base SQLite vit dans la branche `data`, remplacée à chaque passage (un seul commit, pas d'historique).
+# La base SQLite vit dans le dépôt privé MartinPiotr/pubg-data, remplacée à chaque passage (un seul commit).
+# Accès par une clé SSH dédiée à ce seul dépôt (secret DATA_DEPLOY_KEY).
 name: Collecte quotidienne
 
 on:
@@ -16,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   collect:
@@ -24,6 +25,8 @@ jobs:
     timeout-minutes: 120
     env:
       PUBG_DB: ${{ github.workspace }}/data/pubg.sqlite
+      DATA_REPO: git@github.com:MartinPiotr/pubg-data.git
+      GIT_SSH_COMMAND: ssh -i ${{ github.workspace }}/.data_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
     steps:
       - uses: actions/checkout@v4
 
@@ -34,14 +37,17 @@ jobs:
 
       - name: Récupérer la base de la veille
         id: restore
+        env:
+          DATA_DEPLOY_KEY: ${{ secrets.DATA_DEPLOY_KEY }}
         run: |
+          printf '%s\n' "$DATA_DEPLOY_KEY" > .data_key && chmod 600 .data_key
           mkdir -p data
-          if git ls-remote --exit-code --heads origin data > /dev/null; then
-            git fetch --depth 1 origin data
-            git show origin/data:pubg.sqlite > "$PUBG_DB"
+          git clone -q --depth 1 "$DATA_REPO" /tmp/pubg-data
+          if [ -f /tmp/pubg-data/pubg.sqlite ]; then
+            cp /tmp/pubg-data/pubg.sqlite "$PUBG_DB"
             test -s "$PUBG_DB"
           else
-            echo "Pas encore de branche data : départ d'une base vide."
+            echo "Pas encore de base : départ d'une base vide."
           fi
           before=$(uv run --project collector python -c "import sqlite3,os; c=sqlite3.connect(os.environ['PUBG_DB']); print(c.execute(\"select count(*) from sqlite_master where name='matches'\").fetchone()[0] and c.execute(\"select count(*) from matches where status='ok'\").fetchone()[0])")
           echo "before=$before" >> "$GITHUB_OUTPUT"
@@ -62,11 +68,10 @@ jobs:
         if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         run: uv run --project collector python -m pubg_zones stats | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Enregistrer la base dans la branche data
+      - name: Enregistrer la base dans pubg-data
         if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         env:
           BEFORE: ${{ steps.restore.outputs.before }}
-          TOKEN: ${{ github.token }}
         run: |
           after=$(uv run --project collector python -c "import sqlite3,os; print(sqlite3.connect(os.environ['PUBG_DB']).execute(\"select count(*) from matches where status='ok'\").fetchone()[0])")
           echo "Parties retenues : $BEFORE -> $after"
@@ -78,11 +83,11 @@ jobs:
           cp "$PUBG_DB" "$dir/pubg.sqlite"
           printf '# Base de la collecte\n\n`pubg.sqlite` : base SQLite remplacée à chaque passage de la collecte quotidienne.\nDernier passage : %s, %s parties retenues.\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$after" > "$dir/README.md"
           cd "$dir"
-          git init -q -b data
+          git init -q -b main
           git add pubg.sqlite README.md
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Base du $(date -u +%Y-%m-%d) : $after parties retenues"
-          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+          git push -q --force "$DATA_REPO" main
 
       # Les règles de placement viennent des données : un patch peut les changer sans annonce.
       # En cas d'alerte, le passage échoue (après l'enregistrement de la base) et GitHub envoie un e-mail.

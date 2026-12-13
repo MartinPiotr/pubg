@@ -288,7 +288,7 @@ Stack recommandée : un collecteur en Python 3.12 (`httpx`, SQLite, `pytest`) et
    - Validation : les cercles de la partie de référence tombent bien à l'ouest de Taego, un peu au sud du centre (x ≈ 0,22, y ≈ 0,64).
 8. **Prévision** : sélection par voisinage (k plus proches), cartes de probabilité des phases suivantes, affinage par les phases connues, nombre de parties, avertissement et score de qualité.
 9. **Détail d'une partie et URL partageable.**
-10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée dans la branche `data`, remplacée à chaque passage. En place depuis le 13 décembre 2026 avec `discover` et `collect` ; `export` et le déploiement s'y ajouteront.
+10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée dans le dépôt privé `pubg-data`, remplacée à chaque passage (le dépôt du code est public, la base contient des pseudos de joueurs). En place depuis le 13 décembre 2026 avec `discover` et `collect` ; `export` et le déploiement s'y ajouteront.
     - Validation : deux exécutions à 24 h d'écart ajoutent des parties.
 11. **Analyses avancées** : modèle nul avec masque terre/eau, comparaison au hasard affichée sur la carte, champ de vecteurs.
 
