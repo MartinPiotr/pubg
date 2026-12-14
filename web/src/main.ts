@@ -1,7 +1,7 @@
 import './style.css'
-import { applyFilters, loadIndex, loadMap, url, type Filters, type MapData, type MapInfo, type Match, type Score } from './data'
+import { applyFilters, loadIndex, loadMap, url, type Filters, type MapData, type MapInfo, type Match } from './data'
 import { COLORS, MapView } from './mapview'
-import { density, distanceQuantiles, maxReach, room, rulesFrom, samplePoints, WaterMask, type Density, type Rules } from './predict'
+import { chanceInside, maxReach, room, rulesFrom, safetyGrid, sampleChains, WaterMask, type Rules, type SafetyGrid } from './predict'
 
 // --- État, gardé dans l'URL -------------------------------------------------------------------
 
@@ -12,7 +12,8 @@ interface State extends Filters {
   mode: Mode
   match: string // début de l'identifiant de la partie sélectionnée
   pred: [number, number][] // centres connus, phase 1 d'abord
-  target: number // phase à prévoir (0 = la dernière)
+  target: number // zone affichée sur la carte (0 = la suivante)
+  pos: [number, number] | null // ma position
 }
 
 function readHash(): Partial<State> {
@@ -31,6 +32,10 @@ function readHash(): Partial<State> {
       .map((xy) => xy.split(',').map(Number) as [number, number])
       .filter(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)
   if (p.get('target')) s.target = Number(p.get('target')) || 0
+  if (p.get('pos')) {
+    const [x, y] = p.get('pos')!.split(',').map(Number)
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) s.pos = [x, y]
+  }
   return s
 }
 
@@ -40,6 +45,7 @@ function writeHash(s: State) {
     p.set('mode', 'predict')
     if (s.pred.length) p.set('pred', s.pred.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(';'))
     if (s.target) p.set('target', String(s.target))
+    if (s.pos) p.set('pos', `${s.pos[0].toFixed(4)},${s.pos[1].toFixed(4)}`)
   } else {
     p.set('type', s.type)
     p.set('persp', s.persp)
@@ -60,7 +66,7 @@ app.innerHTML = `
     </header>
     <nav class="maps" aria-label="Carte"></nav>
     <div class="modes seg" role="tablist">
-      <button data-mode="predict" role="tab">Prévision</button>
+      <button data-mode="predict" role="tab">Risque selon la position</button>
       <button data-mode="matches" role="tab">Parties passées</button>
     </div>
     <div class="mode-matches">
@@ -102,19 +108,18 @@ let index: MapInfo[] = []
 let data: MapData | null = null
 let rules: Rules | null = null
 let mask: WaterMask | null = null
-let forecast: { dens: Density; image: HTMLCanvasElement; known: number; target: number; d50: number; d90: number } | null = null
+let forecast: {
+  chains: Map<number, Float64Array>
+  known: number
+  grids: Map<number, { grid: SafetyGrid; image: HTMLCanvasElement }>
+} | null = null
 let note = '' // message après un clic corrigé
 const state: State = {
-  map: 'Baltic_Main', mode: 'predict', type: 'all', persp: 'all', days: 0, match: '', pred: [], target: 0,
+  map: 'Baltic_Main', mode: 'predict', type: 'all', persp: 'all', days: 0, match: '', pred: [], target: 0, pos: null,
   ...readHash(),
 }
 
 const lastPhase = () => rules?.radii.length ?? 9
-const targetPhase = () => {
-  const k = state.pred.length
-  const t = state.target || lastPhase()
-  return Math.min(Math.max(t, k + 1), lastPhase())
-}
 
 // --- Rendu commun -------------------------------------------------------------------------------
 
@@ -143,15 +148,14 @@ function renderChrome() {
   $('.legend').innerHTML =
     state.mode === 'predict'
       ? forecast
-        ? `<span><i class="band50"></i>Le centre de ${zoneName(forecast.target)} a 50 % de chances d'être ici</span>
-           <span><i class="band90"></i>90 %</span>
-           ${(rules?.radii[forecast.target - 1] ?? 0) * meters() >= 1 ? `<span><i class="ring"></i>Taille de ${zoneName(forecast.target)}</span>` : ''}`
-        : `<span><i style="background:${COLORS.circle}"></i>Zones connues</span>
-           <span class="hint">Cliquez le centre de la zone actuelle.</span>`
+        ? `<span>Chances d'être dans la zone ${targetZone()} :</span>
+           <span><i class="s90"></i>90 % et plus</span><span><i class="s50"></i>50-90 %</span>
+           <span><i class="s20"></i>20-50 %</span><span><i class="s0"></i>moins de 20 %</span>`
+        : `<span class="hint">Cliquez le centre de la zone actuelle.</span>`
       : `<span><i style="background:${COLORS.scrim}"></i>Scrim</span>
          <span><i style="background:${COLORS.tournoi}"></i>Tournoi</span>
          <span class="hint">Un point = le centre de la phase 1 d'une partie. Cliquez-en un pour voir ses zones.</span>`
-  view.onMapClick = state.mode === 'predict' ? placeCenter : null
+  view.onMapClick = state.mode === 'predict' ? onMapClickPredict : null
   canvas.style.cursor = state.mode === 'predict' ? 'crosshair' : 'grab'
 }
 
@@ -213,7 +217,20 @@ function select(m: Match | null) {
   }
 }
 
-// --- Mode « Prévision » -------------------------------------------------------------------------
+// --- Mode « Risque selon la position » -----------------------------------------------------------
+// On place le centre de la zone actuelle ; la carte montre, pour chaque endroit, les chances d'être dans la zone
+// choisie (la suivante par défaut). Un clic place « ma position » : ses chances zone par zone, comparées au centre.
+
+type ClickTarget = 'zone' | 'pos'
+let clickTarget: ClickTarget = 'zone'
+
+function onMapClickPredict(x: number, y: number) {
+  if (clickTarget === 'pos' && state.pred.length) {
+    state.pos = [x, y]
+    note = ''
+    render()
+  } else placeCenter(x, y)
+}
 
 function placeCenter(x: number, y: number) {
   if (!rules || !data) return
@@ -229,39 +246,61 @@ function placeCenter(x: number, y: number) {
       const f = rm / d
       x = px + (x - px) * f
       y = py + (y - py) * f
-      note = `Le centre de la phase ${k} est forcément à moins de ${fmtMeters(rm * meters())} de celui de la phase ${k - 1} : point ramené au bord.`
+      note = `Le centre de la zone ${k} est forcément à moins de ${fmtMeters(rm * meters())} de celui de la zone ${k - 1} : point ramené au bord.`
     }
   }
   if (mask?.water(x, y)) note = 'Ce point est dans l’eau : le centre d’une zone ne tombe jamais dans l’eau. Vérifiez votre clic.'
   state.pred.push([x, y])
-  if (state.target && state.target <= state.pred.length) state.target = 0
+  state.target = 0
+  clickTarget = 'pos'
   compute()
   render()
-  if (state.pred.length === 1 && rules) view.focus(x, y, rules.radii[0])
+  if (rules) view.focus(x, y, rules.radii[k - 1])
+}
+
+const lastZone = () => lastPhase() - 1 // la dernière zone qui a un rayon (la suivante se referme en un point)
+
+function targetZone() {
+  const k = state.pred.length
+  const t = state.target || k + 1
+  return Math.min(Math.max(t, k + 1), lastZone())
 }
 
 function compute() {
   forecast = null
   if (!rules || !state.pred.length) return
   const known = state.pred.length
-  if (known >= lastPhase()) return
-  const target = targetPhase()
+  if (known >= lastZone()) return
   const [x, y] = state.pred[known - 1]
-  const pts = samplePoints(rules, mask, x, y, known, target)
-  const dens = density(pts, [x, y])
-  const [d50, d90] = distanceQuantiles(pts, x, y, [0.5, 0.9])
-  forecast = { dens, image: heatmap(dens), known, target, d50, d90 }
+  const chains = sampleChains(rules, mask, x, y, known)
+  forecast = { chains, known, grids: new Map() }
 }
 
-function heatmap(d: Density): HTMLCanvasElement {
+function gridFor(t: number) {
+  if (!forecast || !rules) return null
+  if (!forecast.grids.has(t)) {
+    const [x, y] = state.pred[forecast.known - 1]
+    const g = safetyGrid(forecast.chains.get(t)!, rules.radii[t - 1], x, y, maxReach(rules, forecast.known, t))
+    forecast.grids.set(t, { grid: g, image: safetyImage(g) })
+  }
+  return forecast.grids.get(t)!
+}
+
+const BANDS: [number, [number, number, number, number]][] = [
+  [0.9, [72, 199, 116, 120]], // vert : 90 % et plus
+  [0.5, [245, 185, 66, 110]], // jaune : 50 à 90 %
+  [0.2, [255, 140, 66, 95]], // orange : 20 à 50 %
+  [0.02, [255, 92, 122, 70]], // rouge : moins de 20 %
+]
+
+function safetyImage(g: SafetyGrid): HTMLCanvasElement {
   const c = document.createElement('canvas')
-  c.width = c.height = d.grid
+  c.width = c.height = g.grid
   const ctx = c.getContext('2d')!
-  const img = ctx.createImageData(d.grid, d.grid)
-  for (let i = 0; i < d.values.length; i++) {
-    const v = d.values[i]
-    const a = v >= d.t50 ? 150 : v >= d.t90 ? 70 : 0
-    img.data.set(v >= d.t50 ? [255, 92, 122, a] : [245, 185, 66, a], i * 4)
+  const img = ctx.createImageData(g.grid, g.grid)
+  for (let i = 0; i < g.values.length; i++) {
+    const band = BANDS.find(([min]) => g.values[i] >= min)
+    if (band) img.data.set(band[1], i * 4)
   }
   ctx.putImageData(img, 0, 0)
   return c
@@ -269,69 +308,61 @@ function heatmap(d: Density): HTMLCanvasElement {
 
 function drawForecast(ctx: CanvasRenderingContext2D, v: MapView) {
   if (!rules) return
+  const t = targetZone()
+  const g = forecast ? gridFor(t) : null
+  if (g) {
+    const [x0, y0] = v.toCanvas(g.grid.x0, g.grid.y0)
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(g.image, x0, y0, g.grid.size * v.scale, g.grid.size * v.scale)
+  }
   // Zones connues
   state.pred.forEach(([x, y], i) => {
     const [cx, cy] = v.toCanvas(x, y)
     const r = rules!.radii[i] * v.scale
+    const current = i === state.pred.length - 1
     ctx.beginPath()
     ctx.arc(cx, cy, Math.max(r, 2), 0, Math.PI * 2)
     ctx.strokeStyle = COLORS.circle
-    ctx.globalAlpha = i === state.pred.length - 1 ? 0.95 : 0.45
-    ctx.lineWidth = i === state.pred.length - 1 ? 2 : 1.2
+    ctx.globalAlpha = current ? 0.95 : 0.35
+    ctx.lineWidth = current ? 2 : 1.2
     ctx.stroke()
-    ctx.beginPath()
-    ctx.arc(cx, cy, 3, 0, Math.PI * 2)
-    ctx.fillStyle = COLORS.circle
-    ctx.fill()
+    if (current) {
+      ctx.beginPath()
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2)
+      ctx.fillStyle = COLORS.circle
+      ctx.fill()
+    }
     if (r > 16) {
       ctx.font = '600 11px system-ui, sans-serif'
       ctx.textAlign = 'center'
+      ctx.fillStyle = COLORS.circle
       ctx.fillText(String(i + 1), cx, cy - r + 14)
     }
   })
   ctx.globalAlpha = 1
-  if (!forecast) return
-  const { dens } = forecast
-  // Densité des centres possibles
-  const [x0, y0] = v.toCanvas(dens.x0, dens.y0)
-  ctx.imageSmoothingEnabled = true
-  ctx.drawImage(forecast.image, x0, y0, dens.size * v.scale, dens.size * v.scale)
-  // Limite : le centre prévu ne peut pas être plus loin que ce cercle
-  const [kx, ky] = state.pred[forecast.known - 1]
-  const reach = maxReach(rules, forecast.known, forecast.target)
-  if (reach > 0) {
-    const [cx, cy] = v.toCanvas(kx, ky)
+  // Ma position
+  if (state.pos) {
+    const [px, py] = v.toCanvas(...state.pos)
     ctx.beginPath()
-    ctx.arc(cx, cy, reach * v.scale, 0, Math.PI * 2)
-    ctx.setLineDash([6, 5])
-    ctx.strokeStyle = COLORS.final
-    ctx.lineWidth = 1.3
+    ctx.arc(px, py, 7, 0, Math.PI * 2)
+    ctx.fillStyle = '#0b0f14'
+    ctx.fill()
+    ctx.lineWidth = 2.5
+    ctx.strokeStyle = '#7cc4ff'
     ctx.stroke()
-    ctx.setLineDash([])
-  }
-  // Taille réelle de la zone prévue, autour du point le plus probable
-  const [mx, my] = v.toCanvas(...dens.mode)
-  const tr = rules.radii[forecast.target - 1] * v.scale
-  if (tr > 3) {
     ctx.beginPath()
-    ctx.arc(mx, my, tr, 0, Math.PI * 2)
-    ctx.setLineDash([2, 4])
-    ctx.strokeStyle = COLORS.circle
-    ctx.globalAlpha = 0.9
-    ctx.lineWidth = 1.5
-    ctx.stroke()
-    ctx.setLineDash([])
-    ctx.globalAlpha = 1
+    ctx.arc(px, py, 2.5, 0, Math.PI * 2)
+    ctx.fillStyle = '#7cc4ff'
+    ctx.fill()
   }
-  // Point le plus probable (ou centre exact quand il n'y a plus de déplacement possible)
-  ctx.beginPath()
-  ctx.arc(mx, my, 4, 0, Math.PI * 2)
-  ctx.fillStyle = COLORS.final
-  ctx.fill()
 }
 
-function scoreFor(known: number, target: number): Score | undefined {
-  return data?.scores.find((s) => s.known === known && s.target === target)
+function chancesAt(px: number, py: number) {
+  const out: [number, number][] = []
+  if (!forecast || !rules) return out
+  for (let t = forecast.known + 1; t <= lastZone(); t++)
+    out.push([t, chanceInside(forecast.chains.get(t)!, rules.radii[t - 1], px, py)])
+  return out
 }
 
 function renderPredict() {
@@ -339,83 +370,84 @@ function renderPredict() {
   view.overlay = drawForecast
   const el = $<HTMLElement>('.mode-predict')
   const k = state.pred.length
-  const last = lastPhase()
   if (!rules) {
     el.innerHTML = '<p class="warn">Règles indisponibles pour cette carte.</p>'
     return
   }
-  const steps = `<ol class="steps">${Array.from({ length: Math.min(k + 1, last - 1) }, (_, i) =>
-    i < k
-      ? `<li class="done">Phase ${i + 1} placée</li>`
-      : `<li class="todo">Cliquez le centre de la <strong>phase ${i + 1}</strong>${i === 0 ? ' (la zone actuelle)' : ' quand elle est annoncée'}</li>`,
-  ).join('')}</ol>`
-  const actions = k
-    ? `<div class="actions"><button class="undo">Annuler la dernière</button><button class="reset">Recommencer</button></div>`
-    : ''
+  const m = meters()
   let body = ''
   if (k === 0) {
-    body = `<p class="lead">Placez le centre de la zone actuelle sur la carte : le site montre où les zones suivantes peuvent aller.</p>`
-  } else if (k >= last) {
-    body = `<p class="lead">La phase ${last} est la dernière : la partie se termine à son centre.</p>`
+    body = `<p class="lead">Cliquez le <strong>centre de la zone actuelle</strong>. La carte montrera, pour chaque endroit,
+      les chances d'être dans les zones suivantes.</p>`
+  } else if (k >= lastZone()) {
+    body = `<p class="lead">C'est la dernière zone : la partie se termine en son centre.</p>`
   } else if (forecast) {
-    const t = forecast.target
-    const m = meters()
-    const reach = maxReach(rules, k, t)
-    const sc = scoreFor(k, t)
-    const area = forecast.dens.area50 * m * m
-    const targets = Array.from({ length: last - k }, (_, i) => k + 1 + i)
-      .map((p) => `<button data-t="${p}" aria-pressed="${p === t}" title="${zoneName(p)}">${p === last ? 'Finale' : p}</button>`)
+    const t = targetZone()
+    const zones = Array.from({ length: lastZone() - k }, (_, i) => k + 1 + i)
+      .map((p) => `<button data-t="${p}" aria-pressed="${p === t}">${p}</button>`)
       .join('')
-    const zone = zoneName(t)
-    const radius = rules.radii[t - 1] * m
+    const [cx, cy] = state.pred[k - 1]
+    const atCenter = chancesAt(cx, cy)
+    const atPos = state.pos ? chancesAt(...state.pos) : null
+    const dist = state.pos ? Math.hypot(state.pos[0] - cx, state.pos[1] - cy) * m : 0
+    const rows = atCenter
+      .map(
+        ([z, c], i) => `<tr${z === t ? ' class="sel"' : ''}><td>Zone ${z}</td>
+          ${atPos ? `<td class="pct ${band(atPos[i][1])}">${fmtPct(atPos[i][1])}</td>` : ''}
+          <td class="pct ${band(c)}">${fmtPct(c)}</td></tr>`,
+      )
+      .join('')
     body = `
-      <div class="field"><span>Prévoir</span><div class="seg targets">${targets}</div></div>
+      <div class="click-mode seg">
+        <button data-click="pos" aria-pressed="${clickTarget === 'pos'}">Placer ma position</button>
+        <button data-click="zone" aria-pressed="${clickTarget === 'zone'}">Nouvelle zone (${k + 1})</button>
+      </div>
+      <div class="field"><span>Carte</span><div class="seg targets">${zones}</div></div>
       <div class="result">
-        <h3>Où tombera le centre de ${zone}${t === last ? ` (phase ${t})` : ''}</h3>
+        <h3>Chances d'être dans chaque zone</h3>
+        <table class="chances">
+          <thead><tr><th></th>${atPos ? '<th>Ma position</th>' : ''}<th>Au centre</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
         ${
-          reach === 0
-            ? `<p class="big">Au <strong>même endroit</strong> que le centre de la phase ${k} : ${zone} se referme sur ce point.</p>`
-            : `<table class="dist">
-                 <tr><td>Dans 50 % des cas</td><td>à moins de <strong>${fmtMeters(forecast.d50 * m)}</strong></td></tr>
-                 <tr><td>Dans 90 % des cas</td><td>à moins de <strong>${fmtMeters(forecast.d90 * m)}</strong></td></tr>
-                 <tr><td>Au maximum</td><td><strong>${fmtMeters(reach * m)}</strong></td></tr>
-               </table>
-               <p class="sub">Distances mesurées depuis le centre de la phase ${k}. Rouge : la région où le centre a 50 % de
-               chances de tomber (${fmtArea(area)}) ; jaune : 90 % ; pointillés rouges : la limite qu'il ne peut pas dépasser.</p>`
+          atPos
+            ? `<p class="sub">Ma position est à <strong>${fmtMeters(dist)}</strong> du centre de la zone ${k}.</p>`
+            : `<p class="sub">Cliquez la carte pour placer votre position et comparer avec le centre.</p>`
         }
-        <p class="sub">${zone[0].toUpperCase() + zone.slice(1)} elle-même ${
-          radius >= 1 ? `aura un rayon de <strong>${fmtMeters(radius)}</strong> (cercle en pointillés blancs autour du point le plus probable).` : 'se referme en un point.'
-        }</p>
-        ${
-          sc
-            ? `<p class="reliability">Mesuré sur ${sc.n_test} parties récentes : le vrai centre est tombé dans la région rouge
-                 dans <strong>${Math.round(sc.rules.hit50 * 100)} %</strong> des cas
-                 (${fmtGain(sc.gain_rules)} qu'un tirage au hasard).</p>`
-            : ''
-        }
+        <p class="sub">La carte colore chaque endroit selon ses chances d'être dans la <strong>zone ${t}</strong> :
+          vert 90 % et plus, jaune 50 à 90 %, orange 20 à 50 %, rouge moins de 20 %.</p>
       </div>`
   }
+  const actions = k
+    ? `<div class="actions"><button class="undo">Annuler la dernière zone</button><button class="reset">Recommencer</button></div>`
+    : ''
   el.innerHTML = `
-    ${steps}
+    ${k ? `<p class="known">Zone actuelle : <strong>zone ${k}</strong> (${k} centre${k > 1 ? 's' : ''} placé${k > 1 ? 's' : ''})</p>` : ''}
     ${note ? `<p class="warn">${note}</p>` : ''}
     ${body}
     ${actions}
     <details class="how"><summary>Comment c'est calculé</summary>
-      <p>Chaque nouvelle zone est tirée au hasard par le jeu, à l'intérieur de la précédente. Les règles mesurées sur
-      toutes les parties depuis juin 2026 réduisent les possibilités : le centre ne tombe jamais dans l'eau, la phase 8
-      reste près du centre de la phase 7, et la phase 9 se referme sur le centre de la phase 8.</p>
-      <p>L'endroit où la partie a commencé n'apporte, pour l'instant, rien de mesurable en plus : le site ne l'utilise pas.</p>
+      <p>Le jeu tire chaque nouvelle zone au hasard, entièrement à l'intérieur de la précédente. Les règles mesurées sur
+      toutes les parties depuis juin 2026 s'y ajoutent : le centre ne tombe jamais dans l'eau, la zone 8 reste près du
+      centre de la zone 7, et la partie se termine au centre de la zone 8. Le site simule 20 000 suites de zones possibles
+      et compte, pour chaque endroit, la part où il reste dans la zone.</p>
+      <p>Conséquence : le centre de la zone actuelle est toujours dans la zone suivante (100 %). Au-delà, plus personne
+      n'est sûr de rien : le placement est conçu pour être imprévisible.</p>
     </details>`
   el.querySelector('.undo')?.addEventListener('click', () => {
     state.pred.pop()
+    state.pos = null
     note = ''
+    clickTarget = state.pred.length ? 'pos' : 'zone'
     compute()
     render()
   })
   el.querySelector('.reset')?.addEventListener('click', () => {
     state.pred = []
+    state.pos = null
     state.target = 0
     note = ''
+    clickTarget = 'zone'
     compute()
     render()
     view.fit()
@@ -424,19 +456,31 @@ function renderPredict() {
     const b = (e.target as Element).closest<HTMLButtonElement>('button[data-t]')
     if (!b) return
     state.target = Number(b.dataset.t)
-    compute()
+    render()
+  })
+  el.querySelector('.click-mode')?.addEventListener('click', (e) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>('button[data-click]')
+    if (!b) return
+    clickTarget = b.dataset.click as ClickTarget
     render()
   })
 }
 
+function band(p: number) {
+  return p >= 0.9 ? 'b90' : p >= 0.5 ? 'b50' : p >= 0.2 ? 'b20' : 'b0'
+}
+
 const meters = () => (data ? data.size_cm / 100 : 8160)
-const zoneName = (p: number) => (p === lastPhase() ? 'la zone finale' : `la zone ${p}`)
 
 // --- Chargement d'une carte ---------------------------------------------------------------------
 
 async function showMap(map: string) {
   const info = index.find((m) => m.map === map) ?? index[0]
-  if (info.map !== state.map) state.pred = []
+  if (info.map !== state.map) {
+    state.pred = []
+    state.pos = null
+  }
+  clickTarget = state.pred.length ? 'pos' : 'zone'
   state.map = info.map
   renderMaps()
   canvas.classList.add('loading')
@@ -466,6 +510,7 @@ $('.maps').addEventListener('click', (e) => {
   if (b && b.dataset.map !== state.map) {
     state.match = ''
     state.pred = []
+    state.pos = null
     state.target = 0
     void showMap(b.dataset.map!)
   }
@@ -510,13 +555,8 @@ function fmtTime(s: number) {
 function fmtMeters(m: number) {
   return m < 1 ? '0 m' : `${Math.round(m).toLocaleString('fr-FR')} m`
 }
-function fmtArea(m2: number) {
-  return m2 >= 100_000
-    ? `${(m2 / 1e6).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} km²`
-    : `${Math.round(m2).toLocaleString('fr-FR')} m²`
-}
-function fmtGain(g: number) {
-  return g >= 1.05 ? `${g.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} fois mieux` : 'à peine mieux'
+function fmtPct(p: number) {
+  return p >= 0.995 ? '100 %' : p < 0.005 ? '0 %' : `${Math.round(p * 100)} %`
 }
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })

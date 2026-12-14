@@ -461,3 +461,52 @@ canvas.loading {
   background: transparent;
   border: 1.5px dotted #fff;
 }
+
+/* --- Risque selon la position --------------------------------------------------------------- */
+
+.known {
+  font-size: 14px;
+}
+
+.click-mode button {
+  padding: 8px 4px;
+}
+
+.chances {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.chances th {
+  color: var(--muted);
+  font-weight: 500;
+  text-align: right;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.chances td {
+  padding: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chances td.pct {
+  text-align: right;
+  font-weight: 600;
+}
+
+.chances tr.sel td:first-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pct.b90 { color: #48c774; }
+.pct.b50 { color: #f5b942; }
+.pct.b20 { color: #ff8c42; }
+.pct.b0 { color: #ff5c7a; }
+
+.legend .s90 { background: rgb(72 199 116 / 0.8); border-radius: 2px; }
+.legend .s50 { background: rgb(245 185 66 / 0.8); border-radius: 2px; }
+.legend .s20 { background: rgb(255 140 66 / 0.8); border-radius: 2px; }
+.legend .s0 { background: rgb(255 92 122 / 0.7); border-radius: 2px; }

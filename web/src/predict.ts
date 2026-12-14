@@ -212,3 +212,98 @@ export function distanceQuantiles(pts: Float64Array, x: number, y: number, qs: n
   d.sort()
   return qs.map((q) => d[Math.min(n - 1, Math.floor(q * n))])
 }
+
+// --- Risque selon la position ------------------------------------------------------------------
+// Pour un endroit de la carte : la part des tirages où il se trouve dans la zone t (distance au centre ≤ rayon).
+
+/** Tirages complets à partir du centre connu de la phase `known` : centres[t] pour t = known+1 … dernière phase. */
+export function sampleChains(
+  rules: Rules,
+  mask: WaterMask | null,
+  x: number,
+  y: number,
+  known: number,
+  n = SAMPLES,
+  rand: () => number = Math.random,
+): Map<number, Float64Array> {
+  const last = rules.radii.length
+  const out = new Map<number, Float64Array>()
+  for (let t = known + 1; t <= last; t++) out.set(t, new Float64Array(n * 2))
+  for (let i = 0; i < n; i++) {
+    let cx = x
+    let cy = y
+    for (let p = known + 1; p <= last; p++) {
+      const rm = room(rules, p)
+      if (rm > 0) {
+        for (let tries = 0; tries < 60; tries++) {
+          const a = rand() * 2 * Math.PI
+          const d = rm * Math.sqrt(rand())
+          const nx = cx + Math.cos(a) * d
+          const ny = cy + Math.sin(a) * d
+          if (!mask || !mask.water(nx, ny)) {
+            cx = nx
+            cy = ny
+            break
+          }
+        }
+      }
+      const arr = out.get(p)!
+      arr[i * 2] = cx
+      arr[i * 2 + 1] = cy
+    }
+  }
+  return out
+}
+
+/** Chances que le point (px, py) soit dans la zone de rayon r dont les centres possibles sont `centers`. */
+export function chanceInside(centers: Float64Array, r: number, px: number, py: number): number {
+  const n = centers.length / 2
+  const r2 = r * r
+  let k = 0
+  for (let i = 0; i < n; i++) {
+    const dx = centers[i * 2] - px
+    const dy = centers[i * 2 + 1] - py
+    if (dx * dx + dy * dy <= r2) k++
+  }
+  return k / n
+}
+
+export interface SafetyGrid {
+  x0: number
+  y0: number
+  size: number
+  grid: number
+  values: Float32Array // chances 0-1, index [y * grid + x]
+}
+
+const SAFETY_GRID = 140
+const SAFETY_SAMPLES = 5000 // sous-échantillon pour la carte ; les chances affichées en chiffres utilisent tout
+
+/** Carte des chances d'être dans la zone de rayon r : chaque tirage « allume » les cases de son disque. */
+export function safetyGrid(centers: Float64Array, r: number, cx: number, cy: number, reach: number): SafetyGrid {
+  const g = SAFETY_GRID
+  const size = 2 * (reach + r) * 1.04
+  const x0 = cx - size / 2
+  const y0 = cy - size / 2
+  const cell = size / g
+  const counts = new Float32Array(g * g)
+  const total = Math.min(SAFETY_SAMPLES, centers.length / 2)
+  const step = centers.length / 2 / total
+  const rc = r / cell
+  for (let s = 0; s < total; s++) {
+    const i = Math.floor(s * step)
+    const gx = (centers[i * 2] - x0) / cell
+    const gy = (centers[i * 2 + 1] - y0) / cell
+    const yMin = Math.max(0, Math.ceil(gy - rc - 0.5))
+    const yMax = Math.min(g - 1, Math.floor(gy + rc - 0.5))
+    for (let yy = yMin; yy <= yMax; yy++) {
+      const dy = yy + 0.5 - gy
+      const half = Math.sqrt(Math.max(0, rc * rc - dy * dy))
+      const xMin = Math.max(0, Math.ceil(gx - half - 0.5))
+      const xMax = Math.min(g - 1, Math.floor(gx + half - 0.5))
+      for (let xx = xMin; xx <= xMax; xx++) counts[yy * g + xx] += 1
+    }
+  }
+  for (let i = 0; i < counts.length; i++) counts[i] /= total
+  return { x0, y0, size, grid: g, values: counts }
+}

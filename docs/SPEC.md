@@ -4,7 +4,7 @@
 
 ## Objectif du projet
 
-Le site prévoit où ira la zone (le cercle blanc) à partir de l'endroit où tombent les premières zones. On clique où tombe la phase 1, et le site montre où les zones suivantes peuvent aller, jusqu'à la zone finale : d'abord d'après les règles du jeu mesurées (voir « Règles de placement de la zone »), puis d'après les parties passées qui ont commencé au même endroit. La prévision s'affine à chaque phase connue. C'est une probabilité, jamais une certitude : le site affiche toujours à quel point elle fait mieux que le hasard.
+Le site aide une équipe à choisir sa position : pour chaque endroit de la carte, il donne les chances d'être dans les zones suivantes, à partir des zones déjà annoncées. Les données ont montré que le placement de la zone est imprévisible au-delà des règles du jeu (voir « Règles de placement de la zone ») : le centre de la zone actuelle est toujours dans la zone suivante, mais personne ne peut se placer à l'avance pour les zones d'après. Le site chiffre donc ce que coûte chaque écart au centre, au lieu de promettre des tendances.
 
 Ce document sert de cahier des charges pour Claude Code. Il contient tout ce qu'il faut savoir sur les données (vérifié le 13 décembre 2026 sur une vraie partie), l'architecture visée et un plan de développement par étapes.
 
@@ -227,8 +227,8 @@ Le cœur de la première version est la prévision : on clique où tombe la phas
 
 1. **Filtres** : carte, type de partie (scrim ou tournoi), perspective (TPP ou FPP), période. Le nombre de parties retenues est toujours affiché.
 2. **Carte des premières zones** : l'image de la carte avec un point par centre de phase 1, ou une carte de densité quand il y a beaucoup de points.
-3. **Prévision** : on clique le centre de la phase 1. Le site affiche, pour chaque phase suivante jusqu'à la zone finale, une carte de probabilité de son centre, calculée d'après les règles du jeu. Il y ajoute les tendances des k parties dont le début est le plus proche (k = 150) quand leur score montre qu'elles font mieux. Un curseur choisit la phase affichée (2 à 9), avec les cercles des parties retenues en transparence.
-4. **Affinage** : on peut ensuite cliquer le centre de la phase 2, puis de la 3, et ainsi de suite. Le site ne garde que les parties dont le début est proche de toutes les phases connues, et la prévision se resserre.
+3. **Risque selon la position** : on clique le centre de la zone actuelle. La carte colore chaque endroit selon ses chances d'être dans la zone choisie (la suivante par défaut) : vert 90 % et plus, jaune 50 à 90 %, orange 20 à 50 %, rouge moins de 20 %. Un clic place « ma position » : ses chances zone par zone, comparées au centre.
+4. **Zones suivantes** : quand une nouvelle zone est annoncée, on place son centre et tout se recalcule.
 5. **Fiabilité** : le nombre de parties utilisées est toujours affiché, avec un message « prévision peu fiable » sous 30 parties. Le score de qualité de la carte est affiché à côté (voir « Mesure de la qualité des prévisions »).
 6. **Détail d'une partie** : un clic sur une partie affiche ses cercles imbriqués, le tableau de ses phases et un lien vers la partie.
 7. **URL partageable** : l'état des filtres et des phases cliquées est enregistré dans l'URL.
@@ -286,8 +286,8 @@ Stack recommandée : un collecteur en Python 3.12 (`httpx`, SQLite, `pytest`) et
    - Validation : le JSON d'exemple fait moins de 1 Ko par partie, et chaque carte a ses scores, comparés au hasard.
 7. **Site, écran carte** : image de la carte, conversion de coordonnées, filtres, points des premières zones.
    - Validation : les cercles de la partie de référence tombent bien à l'ouest de Taego, un peu au sud du centre (x ≈ 0,22, y ≈ 0,64).
-8. **Prévision** : on clique le centre de la zone actuelle, puis de chaque nouvelle zone. Le site affiche la carte de probabilité de la phase choisie (la zone finale par défaut), calculée dans le navigateur d'après les règles du jeu (`web/src/predict.ts`, même modèle que `rules_points` en Python) : régions à 50 % et 90 %, distance maximale possible, fiabilité mesurée. Un clic hors de la place disponible est ramené au bord, un clic dans l'eau est signalé. Les tendances ne s'ajoutent que si leur score dépasse celui des règles.
-   - Validation : sur la partie de référence, les phases 1 à 7 connues placent la zone finale à moins de 17 m, et le vrai centre final est dans la région prévue.
+8. **Risque selon la position** : 20 000 suites de zones simulées dans le navigateur d'après les règles du jeu (`web/src/predict.ts`, même modèle que `rules_points` en Python) ; pour chaque endroit, la part des suites où il reste dans la zone. Carte des chances pour la zone choisie, tableau zone par zone pour « ma position » et pour le centre.
+   - Validation : les chances calculées par le site sont identiques à celles du calcul Python (centre de la zone 1 à Pochinki : 100, 52, 19 et 8 % pour les zones 2 à 5).
 9. **Détail d'une partie et URL partageable.**
 10. **Automatisation** (à faire juste après l'étape 5, pour ne plus perdre de scrims) : un workflow GitHub Actions quotidien (`discover`, `collect`, `export`, déploiement). La base SQLite est conservée dans le dépôt privé `pubg-data`, remplacée à chaque passage (le dépôt du code est public, la base contient des pseudos de joueurs). En place depuis le 13 décembre 2026 avec `discover` et `collect` ; `export` et le déploiement s'y ajouteront.
     - Validation : deux exécutions à 24 h d'écart ajoutent des parties.
